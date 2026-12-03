@@ -1,0 +1,64 @@
+name: MAT OBD2 offline APK
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'main.py'
+      - 'buildozer.spec'
+      - 'tools/**'
+      - 'profiles/**'
+      - '.github/workflows/android-preview.yml'
+permissions:
+  contents: read
+jobs:
+  preview:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git zip unzip autoconf automake libtool libltdl-dev libffi-dev libssl-dev libsqlite3-dev libbz2-dev liblzma-dev pkg-config zlib1g-dev libncurses-dev cmake gettext
+          python -m pip install 'buildozer==1.6.0' 'Cython==0.29.37' setuptools wheel
+      - name: Run regression tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Build MAT OBD2 offline preview
+        run: buildozer -v android debug
+      - name: Qualify native libraries
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(bin/*.apk)
+          test "${#apks[@]}" -eq 1
+          python tools/check_elf_pages.py "${apks[0]}"
+      - name: Verify ZIP page alignment and APK signature
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(bin/*.apk)
+          sdk="$HOME/.buildozer/android/platform/android-sdk"
+          if [ ! -d "$sdk/build-tools" ]; then sdk="${ANDROID_HOME:?Android SDK missing}"; fi
+          tool=$(find "$sdk/build-tools" -type f -name zipalign | sort -V | tail -1)
+          test -n "$tool"
+          "$tool" -c -P 16 -v 4 "${apks[0]}"
+          "$(dirname "$tool")/apksigner" verify --verbose "${apks[0]}"
+      - name: Stage qualified offline APK
+        run: |
+          mkdir -p dist
+          cp bin/*.apk dist/MAT-OBD2-0.1.0-offline-arm64-debug.apk
+          cd dist
+          sha256sum *.apk > SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MAT-OBD2-0.1.0-offline-arm64
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
