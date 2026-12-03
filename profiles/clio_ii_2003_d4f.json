@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "profile_id": "renault-clio-ii-x65-2003-12-16v",
+  "display_name": "Renault Clio II 1.2 16V (2003)",
+  "vehicle": {
+    "make": "Renault",
+    "model": "Clio II",
+    "platform": "X65",
+    "year": 2003,
+    "fuel": "petrol",
+    "engine_family_candidate": "D4F",
+    "power_kw_candidate": 55,
+    "ecu_family_candidate": "Magneti Marelli IAW 5NR",
+    "identification_required": true
+  },
+  "transport": {
+    "adapter": "ELM327 Bluetooth Classic",
+    "protocol_candidates": [
+      "ISO 14230-4",
+      "ISO 9141-2"
+    ],
+    "automatic_detection": true
+  },
+  "diagnostics": {
+    "read_only": true,
+    "stationary_use": true,
+    "write_commands_enabled": false,
+    "actuator_tests_enabled": false,
+    "clear_faults_enabled": false,
+    "modules": [
+      {
+        "id": "engine",
+        "priority": 1,
+        "availability": "detect"
+      },
+      {
+        "id": "uch",
+        "priority": 2,
+        "availability": "detect"
+      },
+      {
+        "id": "abs",
+        "priority": 3,
+        "availability": "detect",
+        "mode": "fault_information_only"
+      },
+      {
+        "id": "airbag",
+        "priority": 4,
+        "availability": "detect",
+        "mode": "fault_information_only"
+      },
+      {
+        "id": "instrument_cluster",
+        "priority": 5,
+        "availability": "detect"
+      },
+      {
+        "id": "hvac",
+        "priority": 6,
+        "availability": "detect"
+      }
+    ],
+    "dashboard": [
+      {
+        "key": "coolant_temperature",
+        "unit": "°C"
+      },
+      {
+        "key": "engine_speed",
+        "unit": "rpm"
+      },
+      {
+        "key": "intake_air_temperature",
+        "unit": "°C"
+      },
+      {
+        "key": "manifold_pressure",
+        "unit": "kPa"
+      },
+      {
+        "key": "battery_voltage",
+        "unit": "V"
+      },
+      {
+        "key": "fuel_trim_short",
+        "unit": "%"
+      },
+      {
+        "key": "fuel_trim_long",
+        "unit": "%"
+      }
+    ],
+    "unsupported_value": null
+  },
+  "ui": {
+    "locale": "pl-PL",
+    "show_only_confirmed_parameters": true,
+    "show_stale_values": false,
+    "save_local_report": true
+  },
+  "status": "candidate_not_validated_on_vehicle"
+}
