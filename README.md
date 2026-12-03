@@ -1,4 +1,6 @@
-# PyClip3 — kwalifikacja Android 16
+# MAT ODB2 — kwalifikacja Android 16
+
+**Nazwa docelowa aplikacji: MAT ODB2.** Zachowujemy pisownię ODB2 zgodnie z decyzją właściciela projektu. Proponowany identyfikator docelowego pakietu Android: `org.matdiagnostic.matodb2` (do zastosowania w kompilacji właściwej aplikacji). Obecny pakiet testowy toolchainsmoke pozostaje odrębny. Nazwa repozytorium pozostaje PyClip3.
 
 Narzędzia zgodności dla Renault Clio II (2003, 1.2 16V), ELM327 Bluetooth i Androida 16. Zakres: diagnostyka odczytowa, bez zapisu konfiguracji ECU.
 
