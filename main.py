@@ -53,7 +53,9 @@ class MatObdApp(App):
             if len(self.entry.text) > MAX_INPUT:
                 raise ValueError("Report exceeds input limit")
             raw = json.loads(self.entry.text)
-            report = build_report(raw)
+            if not isinstance(raw, dict):
+                raise ValueError("Expected session object")
+            report = build_report(raw, raw.get("previous_fault_inventory"))
             self.views = sections(report)
             self.status.text = "Raport offline • dane z wprowadzonego zapisu"
             self.show("Sterowniki")
