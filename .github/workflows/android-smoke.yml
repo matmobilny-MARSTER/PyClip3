@@ -23,7 +23,30 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y git zip unzip autoconf automake libtool pkg-config zlib1g-dev libncurses-dev cmake gettext
+          sudo apt-get install -y git zip unzip autoconf automake libtool libltdl-dev libffi-dev libssl-dev libsqlite3-dev libbz2-dev liblzma-dev pkg-config zlib1g-dev libncurses-dev cmake gettext
+          dpkg -L libltdl-dev | grep '/ltdl.m4 'buildozer==1.6.0' 'Cython==0.29.37' setuptools wheel
+      - name: Build original minimal Kivy app
+        working-directory: smoke
+        run: buildozer -v android debug
+      - name: Qualify native libraries
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(smoke/bin/*.apk)
+          test "${#apks[@]}" -eq 1
+          python tools/check_elf_pages.py "${apks[0]}"
+      - name: Verify ZIP page alignment and APK signature
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(smoke/bin/*.apk)
+          sdk="$HOME/.buildozer/android/platform/android-sdk"
+          if [ ! -d "$sdk/build-tools" ]; then sdk="${ANDROID_HOME:?Android SDK missing}"; fi
+          tool=$(find "$sdk/build-tools" -type f -name zipalign | sort -V | tail -1)
+          test -n "$tool"
+          "$tool" -c -P 16 -v 4 "${apks[0]}"
+          "$(dirname "$tool")/apksigner" verify --verbose "${apks[0]}"
+
           python -m pip install 'buildozer==1.6.0' 'Cython==0.29.37' setuptools wheel
       - name: Build original minimal Kivy app
         working-directory: smoke
