@@ -1,5 +1,6 @@
 """MAT OBD2 offline preview. No Bluetooth or vehicle control."""
 import json
+from pathlib import Path
 from kivy.app import App
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
@@ -30,6 +31,9 @@ class MatObdApp(App):
         load = Button(text="Analizuj zapisany raport", size_hint_y=None, height=dp(44))
         load.bind(on_release=self.load_report)
         root.add_widget(load)
+        demo = Button(text="Tryb demonstracyjny (symulacja)", size_hint_y=None, height=dp(44))
+        demo.bind(on_release=self.load_demo)
+        root.add_widget(demo)
         for names in (("Sterowniki", "Parametry", "Usterki"), ("UCH", "Historia")):
             bar = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(4))
             for name in names:
@@ -37,7 +41,7 @@ class MatObdApp(App):
                 button.bind(on_release=lambda _button, n=name: self.show(n))
                 bar.add_widget(button)
             root.add_widget(bar)
-        scroll = ScrollView()
+        scroll = self.scroll = ScrollView()
         self.body = Label(text="Brak danych. Wczytaj zapis sesji.",
                           size_hint_y=None, halign="left", valign="top")
         self.body.bind(width=lambda w, value: setattr(w, "text_size", (value, None)))
@@ -45,6 +49,17 @@ class MatObdApp(App):
         scroll.add_widget(self.body)
         root.add_widget(scroll)
         return root
+
+    def load_demo(self, *_):
+        try:
+            path = Path(__file__).resolve().parent / "demo" / "clio_session.json"
+            self.entry.text = path.read_text(encoding="utf-8")
+        except OSError:
+            self.views = {}
+            self.status.text = "Brak pliku demonstracyjnego"
+            self.body.text = "Nie wczytano danych."
+            return
+        self.load_report()
 
     def load_report(self, *_):
         self.views = {}
@@ -57,13 +72,15 @@ class MatObdApp(App):
                 raise ValueError("Expected session object")
             report = build_report(raw, raw.get("previous_fault_inventory"))
             self.views = sections(report)
-            self.status.text = "Raport offline • dane z wprowadzonego zapisu"
+            self.status.text = ("SYMULACJA • dane fikcyjne, nie z samochodu" if raw.get("synthetic") is True
+                                else "Raport offline • dane z wprowadzonego zapisu")
             self.show("Sterowniki")
         except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
             self.status.text = "Nieprawidłowy format raportu"
             self.body.text = "Nie wczytano danych. Sprawdź schemat JSON."
 
     def show(self, name):
+        self.scroll.scroll_y = 1
         lines = self.views.get(name, [])
         self.body.text = name + "\n\n" + ("\n\n".join(lines) if lines else "Brak danych w tej sekcji.")
 
