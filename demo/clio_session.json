@@ -1,0 +1,370 @@
+{
+  "schema_version": 1,
+  "synthetic": true,
+  "fault_inventory": {
+    "schema_version": 1,
+    "vehicle_id": "DEMO-SYNTHETIC",
+    "modules": [
+      {
+        "module_id": "engine",
+        "ecu_id": "SIM-ENGINE",
+        "scan_state": "complete",
+        "faults": [
+          {
+            "code": "P0300",
+            "status": "stored"
+          }
+        ]
+      },
+      {
+        "module_id": "uch",
+        "ecu_id": "SIM-UCH",
+        "scan_state": "partial",
+        "faults": []
+      },
+      {
+        "module_id": "abs",
+        "ecu_id": "SIM-ABS",
+        "scan_state": "no_response",
+        "faults": []
+      }
+    ]
+  },
+  "previous_fault_inventory": {
+    "schema_version": 1,
+    "vehicle_id": "DEMO-SYNTHETIC",
+    "modules": [
+      {
+        "module_id": "engine",
+        "ecu_id": "SIM-ENGINE",
+        "scan_state": "complete",
+        "faults": []
+      },
+      {
+        "module_id": "uch",
+        "ecu_id": "SIM-UCH",
+        "scan_state": "partial",
+        "faults": []
+      }
+    ]
+  },
+  "samples": [
+    {
+      "key": "engine_speed",
+      "unit": "rpm",
+      "value": 810,
+      "t_s": 0,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "engine_speed",
+      "unit": "rpm",
+      "value": 790,
+      "t_s": 1,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "engine_speed",
+      "unit": "rpm",
+      "value": 805,
+      "t_s": 2,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "coolant_temperature",
+      "unit": "°C",
+      "value": 72,
+      "t_s": 0,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "coolant_temperature",
+      "unit": "°C",
+      "value": 73,
+      "t_s": 1,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "coolant_temperature",
+      "unit": "°C",
+      "value": 74,
+      "t_s": 2,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "intake_air_temperature",
+      "unit": "°C",
+      "value": 24,
+      "t_s": 0,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "intake_air_temperature",
+      "unit": "°C",
+      "value": 24,
+      "t_s": 1,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "intake_air_temperature",
+      "unit": "°C",
+      "value": 25,
+      "t_s": 2,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "manifold_pressure",
+      "unit": "kPa",
+      "value": 32,
+      "t_s": 0,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "manifold_pressure",
+      "unit": "kPa",
+      "value": 31,
+      "t_s": 1,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "manifold_pressure",
+      "unit": "kPa",
+      "value": 33,
+      "t_s": 2,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "battery_voltage",
+      "unit": "V",
+      "value": 14.1,
+      "t_s": 0,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "battery_voltage",
+      "unit": "V",
+      "value": 14.2,
+      "t_s": 1,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "battery_voltage",
+      "unit": "V",
+      "value": 14.1,
+      "t_s": 2,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "fuel_trim_short",
+      "unit": "%",
+      "value": 1.2,
+      "t_s": 0,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "fuel_trim_short",
+      "unit": "%",
+      "value": 2.1,
+      "t_s": 1,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "fuel_trim_short",
+      "unit": "%",
+      "value": 1.8,
+      "t_s": 2,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "fuel_trim_long",
+      "unit": "%",
+      "value": 2,
+      "t_s": 0,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "fuel_trim_long",
+      "unit": "%",
+      "value": 2,
+      "t_s": 1,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "fuel_trim_long",
+      "unit": "%",
+      "value": 2,
+      "t_s": 2,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "throttle_position",
+      "unit": "%",
+      "value": 3,
+      "t_s": 0,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "throttle_position",
+      "unit": "%",
+      "value": 3,
+      "t_s": 1,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "throttle_position",
+      "unit": "%",
+      "value": 3,
+      "t_s": 2,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "pedal_position",
+      "unit": "%",
+      "value": 0,
+      "t_s": 0,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "pedal_position",
+      "unit": "%",
+      "value": 0,
+      "t_s": 1,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "pedal_position",
+      "unit": "%",
+      "value": 0,
+      "t_s": 2,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "lambda_upstream_voltage",
+      "unit": "V",
+      "value": 0.2,
+      "t_s": 0,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "lambda_upstream_voltage",
+      "unit": "V",
+      "value": 0.75,
+      "t_s": 1,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "lambda_upstream_voltage",
+      "unit": "V",
+      "value": 0.3,
+      "t_s": 2,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "lambda_downstream_voltage",
+      "unit": "V",
+      "value": 0.64,
+      "t_s": 0,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "lambda_downstream_voltage",
+      "unit": "V",
+      "value": 0.65,
+      "t_s": 1,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    },
+    {
+      "key": "lambda_downstream_voltage",
+      "unit": "V",
+      "value": 0.64,
+      "t_s": 2,
+      "quality": "valid",
+      "source": "synthetic_demo",
+      "ecu_id": "SIM-ENGINE"
+    }
+  ],
+  "uch_inventory": {
+    "schema_version": 1,
+    "ecu_id": "SIM-UCH",
+    "family": "N2",
+    "scan_state": "partial",
+    "observations": [
+      {
+        "feature": "auto_lock",
+        "status": "observed",
+        "value": false,
+        "evidence": "synthetic_demo"
+      },
+      {
+        "feature": "courtesy_light",
+        "status": "observed",
+        "value": true,
+        "evidence": "synthetic_demo"
+      }
+    ]
+  }
+}
