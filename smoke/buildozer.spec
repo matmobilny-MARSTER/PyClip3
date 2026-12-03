@@ -9,7 +9,8 @@ requirements = python3,kivy==2.3.1,pyjnius
 orientation = portrait
 fullscreen = 0
 android.api = 36
-android.minapi = 23
+android.minapi = 28
+android.ndk_api = 28
 android.ndk = 28c
 android.archs = arm64-v8a
 android.accept_sdk_license = True
