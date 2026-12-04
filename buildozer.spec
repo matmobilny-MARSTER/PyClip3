@@ -5,7 +5,7 @@ package.domain = org.matdiagnostic
 source.dir = .
 source.include_exts = py,json
 source.exclude_dirs = tests,smoke,docs,bin,.git,.github,.buildozer,__pycache__
-version = 0.1.5
+version = 0.1.6
 requirements = python3,kivy==2.3.1,pyjnius,chardet==5.2.0
 orientation = portrait
 fullscreen = 0

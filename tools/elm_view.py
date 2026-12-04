@@ -1,5 +1,6 @@
 """Polish view of recorded ELM adapter responses, never a transport."""
 from tools.elm_capture import classify_capture
+from tools.clio_eobd_payload import decode_capture, describe_pid
 
 LABELS = {
     "no_data": "Brak danych w zapisie",
@@ -22,5 +23,9 @@ def describe_capture(text):
     if result["frames"]:
         lines.append("Liczba zapisanych ramek: " + str(len(result["frames"])))
         lines.append("Dane HEX nie potwierdzają tożsamości ECU ani poprawności protokołu.")
+    if result["status"] == "unverified_hex" and len(result["frames"]) == 1:
+        decoded = decode_capture(text)
+        if decoded["state"] in ("decoded", "raw_status", "invalid_length"):
+            lines.extend(["", describe_pid(text)])
     lines.append("Analiza offline. Nie wykonano połączenia ani zapytania do pojazdu.")
     return "\n".join(lines)

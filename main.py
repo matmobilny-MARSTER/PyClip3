@@ -14,6 +14,7 @@ from tools.clio_view import sections
 from tools.clio_storage import decode_session, save_last, load_last
 from tools.elm_view import describe_capture
 from tools.clio_compare import comparison_text
+from tools.clio_x65_replay import catalog_text, replay_text, SCENARIOS
 
 class MatObdApp(App):
     title = "MAT OBD2"
@@ -48,12 +49,16 @@ class MatObdApp(App):
         compare.bind(on_release=self.compare_saved)
         storage.add_widget(compare)
         root.add_widget(storage)
-        for names in (("Sterowniki", "Parametry", "Usterki"), ("UCH", "Historia", "ELM327")):
+        for names in (("Sterowniki", "Parametry", "Usterki"), ("UCH", "Historia", "ELM327"), ("Katalog ECU", "Test ECU offline")):
             bar = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(4))
             for name in names:
                 button = Button(text=name)
                 if name == "ELM327":
                     button.bind(on_release=self.open_elm)
+                elif name == "Katalog ECU":
+                    button.bind(on_release=self.open_catalog)
+                elif name == "Test ECU offline":
+                    button.bind(on_release=self.open_replay)
                 else:
                     button.bind(on_release=lambda _button, n=name: self.show(n))
                 bar.add_widget(button)
@@ -67,6 +72,32 @@ class MatObdApp(App):
         root.add_widget(scroll)
         return root
 
+    def open_catalog(self, *_):
+        self.scroll.scroll_y = 1
+        self.body.text = catalog_text()
+
+    def open_replay(self, *_):
+        panel = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(5))
+        popup = Popup(title="Symulacja ECU • bez pojazdu", content=panel, size_hint=(0.95, 0.85))
+        names = ("Poprawna odpowiedź", "Brak odpowiedzi", "Niezgodny Vdiag",
+                 "Niepełna odpowiedź", "Niezgodny program", "Nieznany adres")
+        def select(scenario):
+            popup.dismiss()
+            self.current_session = None
+            self.views = {}
+            self.entry.text = ""
+            self.status.text = "SYMULACJA • brak połączenia z pojazdem"
+            self.scroll.scroll_y = 1
+            self.body.text = replay_text(scenario)
+        for scenario, name in zip(SCENARIOS, names):
+            button = Button(text=name)
+            button.bind(on_release=lambda _button, sc=scenario: select(sc))
+            panel.add_widget(button)
+        close = Button(text="Zamknij")
+        close.bind(on_release=popup.dismiss)
+        panel.add_widget(close)
+        popup.open()
+
     def open_elm(self, *_):
         panel = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
         panel.add_widget(Label(text="Analiza zapisanej odpowiedzi ELM327 (offline)",
@@ -74,10 +105,13 @@ class MatObdApp(App):
         entry = TextInput(hint_text="Wklej pojedynczą zapisaną odpowiedź adaptera",
                           multiline=True)
         panel.add_widget(entry)
+        result_scroll = ScrollView(size_hint_y=1)
         result = Label(text="Nie wykonuje połączeń ani poleceń.",
-                       size_hint_y=None, height=dp(110))
-        result.bind(size=lambda w, s: setattr(w, "text_size", (s[0], s[1])))
-        panel.add_widget(result)
+                       size_hint_y=None, halign="left", valign="top")
+        result.bind(width=lambda w, value: setattr(w, "text_size", (value, None)))
+        result.bind(texture_size=lambda w, value: setattr(w, "height", value[1]+dp(12)))
+        result_scroll.add_widget(result)
+        panel.add_widget(result_scroll)
         actions = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(4))
         analyze = Button(text="Analizuj")
         close = Button(text="Zamknij")

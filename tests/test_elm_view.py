@@ -22,3 +22,12 @@ class ElmViewTests(unittest.TestCase):
     def test_oversized(self):
         with self.assertRaises(ValueError):
             describe_capture("A"*8193)
+
+    def test_numeric_eobd_view(self):
+        result = describe_capture("41 0C 0C 80>")
+        self.assertIn("800.00 rpm", result)
+        self.assertIn("niepotwierdzone", result)
+
+    def test_no_decoding_multiple_sources(self):
+        result = describe_capture("410C0C80\n410C0C81>")
+        self.assertNotIn("rpm", result)
