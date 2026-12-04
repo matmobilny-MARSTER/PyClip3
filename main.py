@@ -10,14 +10,14 @@ from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
 from tools.clio_full_report import build_report
 from tools.clio_view import sections
-
-MAX_INPUT = 512 * 1024
+from tools.clio_storage import decode_session, save_last, load_last
 
 class MatObdApp(App):
     title = "MAT OBD2"
 
     def build(self):
         self.views = {}
+        self.current_session = None
         root = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
         root.add_widget(Label(text="MAT OBD2 • Clio II 2003 1.2 16V",
                               size_hint_y=None, height=dp(44)))
@@ -34,6 +34,14 @@ class MatObdApp(App):
         demo = Button(text="Tryb demonstracyjny (symulacja)", size_hint_y=None, height=dp(44))
         demo.bind(on_release=self.load_demo)
         root.add_widget(demo)
+        storage = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(4))
+        save = Button(text="Zapisz lokalnie")
+        save.bind(on_release=self.save_session)
+        restore = Button(text="Ostatni raport")
+        restore.bind(on_release=self.restore_session)
+        storage.add_widget(save)
+        storage.add_widget(restore)
+        root.add_widget(storage)
         for names in (("Sterowniki", "Parametry", "Usterki"), ("UCH", "Historia")):
             bar = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(4))
             for name in names:
@@ -50,12 +58,31 @@ class MatObdApp(App):
         root.add_widget(scroll)
         return root
 
+    def save_session(self, *_):
+        try:
+            if self.current_session is None:
+                raise ValueError("No valid session")
+            save_last(self.user_data_dir, self.current_session)
+            self.status.text = "Raport zapisany lokalnie"
+        except (OSError, ValueError, TypeError):
+            self.status.text = "Nie zapisano raportu (brak danych lub symulacja)"
+
+    def restore_session(self, *_):
+        try:
+            raw = load_last(self.user_data_dir)
+            self.entry.text = json.dumps(raw, ensure_ascii=False)
+        except (OSError, ValueError, TypeError, RecursionError):
+            self.status.text = "Brak poprawnego zapisanego raportu"
+            return
+        self.load_report()
+
     def load_demo(self, *_):
         try:
             path = Path(__file__).resolve().parent / "demo" / "clio_session.json"
             self.entry.text = path.read_text(encoding="utf-8")
         except OSError:
             self.views = {}
+            self.current_session = None
             self.status.text = "Brak pliku demonstracyjnego"
             self.body.text = "Nie wczytano danych."
             return
@@ -63,15 +90,13 @@ class MatObdApp(App):
 
     def load_report(self, *_):
         self.views = {}
+        self.current_session = None
         self.body.text = "Brak danych."
         try:
-            if len(self.entry.text) > MAX_INPUT:
-                raise ValueError("Report exceeds input limit")
-            raw = json.loads(self.entry.text)
-            if not isinstance(raw, dict):
-                raise ValueError("Expected session object")
+            raw = decode_session(self.entry.text)
             report = build_report(raw, raw.get("previous_fault_inventory"))
             self.views = sections(report)
+            self.current_session = raw
             self.status.text = ("SYMULACJA • dane fikcyjne, nie z samochodu" if raw.get("synthetic") is True
                                 else "Raport offline • dane z wprowadzonego zapisu")
             self.show("Sterowniki")
