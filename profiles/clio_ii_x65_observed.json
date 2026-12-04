@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "profile_id": "renault-clio-ii-x65-bb0w-observed",
+  "base_profile": "renault-clio-ii-x65-2003-12-16v",
+  "evidence_date": "2026-12-04",
+  "vehicle": {
+    "platform": "X65",
+    "type_code": "BB0W",
+    "tcom": 67,
+    "exact_engine_variant_confirmed": false
+  },
+  "transport": {
+    "protocol": "ISO 14230-4 KWP fast",
+    "bus": "K-Line",
+    "adapter_reported": "ELM327 v1.5",
+    "mean_pid_per_second": 3.9
+  },
+  "engine": {
+    "program_hex": "25",
+    "vdiag_hex": "04",
+    "reference": "8200262885",
+    "secondary_reference_observed": "8200181482",
+    "family_candidate": "Magneti Marelli 5NR",
+    "calibration_id": "00257507B6010000",
+    "fault_dictionary_status": "unverified_do_not_reuse_24_04",
+    "supported_mode01_pid_hex": [
+      "01",
+      "03",
+      "04",
+      "05",
+      "06",
+      "07",
+      "0B",
+      "0C",
+      "0D",
+      "0E",
+      "0F",
+      "11",
+      "13",
+      "14",
+      "15",
+      "1C"
+    ]
+  },
+  "modules": [
+    {
+      "id": "engine",
+      "address": "7A",
+      "definition_id": "37",
+      "state": "confirmed_scan"
+    },
+    {
+      "id": "abs",
+      "address": "01",
+      "definition_id": "239",
+      "state": "confirmed_scan"
+    },
+    {
+      "id": "uch",
+      "address": "26",
+      "definition_id": "5002",
+      "state": "confirmed_scan"
+    },
+    {
+      "id": "airbag",
+      "address": "2C",
+      "definition_id": "1618",
+      "state": "confirmed_scan"
+    },
+    {
+      "id": "eps",
+      "address": "04",
+      "definition_id": "508",
+      "state": "response_only"
+    },
+    {
+      "id": "instrument_cluster",
+      "state": "not_confirmed"
+    },
+    {
+      "id": "hvac",
+      "state": "not_confirmed"
+    }
+  ],
+  "legacy_database": {
+    "version": "232",
+    "session_definitions": "unresolved",
+    "configuration_availability": "unknown",
+    "fault_availability": "unknown"
+  },
+  "policy": {
+    "read_only": true,
+    "write_commands_enabled": false,
+    "actuator_tests_enabled": false,
+    "clear_faults_enabled": false
+  },
+  "privacy": "No VIN, unique serial numbers, Bluetooth MAC, raw capture, pickle, or vendor database included."
+}
