@@ -83,6 +83,10 @@ class MatObdApp(App):
                  "Niepełna odpowiedź", "Niezgodny program", "Nieznany adres")
         def select(scenario):
             popup.dismiss()
+            self.current_session = None
+            self.views = {}
+            self.entry.text = ""
+            self.status.text = "SYMULACJA • brak połączenia z pojazdem"
             self.scroll.scroll_y = 1
             self.body.text = replay_text(scenario)
         for scenario, name in zip(SCENARIOS, names):
