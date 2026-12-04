@@ -1,4 +1,4 @@
-# MAT OBD2 Virtual ECU Lab v0.1
+# MAT OBD2 Virtual ECU Lab v0.2
 
 Isolated software simulator, not a real Renault ECU or a hardware interface.
 All fixtures are fictional and public-safe; do not commit VINs, proprietary
@@ -23,8 +23,22 @@ Header framing and physical K-line timing are not implemented.
   native libraries separately.
 - Build a replay profile from permitted, sanitized read-only captures.
 - Add module-specific fixtures only after confirming definitions and rights.
-- Exercise timeouts, truncated responses and reconnect behaviour.
 - Physical Bluetooth and device-specific behaviour need independent
   qualification; passing this suite is not vehicle compatibility evidence.
 
 CI runs the independent simulator suite on Windows and Linux.
+
+## Fault injection v0.2
+
+The `--wire-fault` option supports delay, fragment, truncate, disconnect,
+malformed, oversize and none. Faults affect only the synthetic read commands.
+`--delay-seconds` selects a bounded synthetic delay.
+
+The reference Python client in `lab_client.py` is restricted to loopback
+and an explicit synthetic read allowlist. It validates handshake, prompt,
+ASCII, response size, service/PID prefix and expected lengths. On a
+transport/protocol failure it closes the connection; reconnect is explicit.
+Tests exercise short/long delays, recovery, fragmented replies, EOF,
+malformed/oversize payloads, rejection of unsupported commands and 200
+consecutive synthetic reads. No Android application or physical ECU is
+connected by these tests.
