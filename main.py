@@ -15,6 +15,7 @@ from tools.clio_storage import decode_session, save_last, load_last
 from tools.elm_view import describe_capture
 from tools.clio_compare import comparison_text
 from tools.clio_db_catalog import catalog_text
+from tools.clio_catalog_link import decode_catalog, link_text
 
 class MatObdApp(App):
     title = "MAT OBD2"
@@ -22,6 +23,8 @@ class MatObdApp(App):
     def build(self):
         self.views = {}
         self.current_session = None
+        self.current_report = None
+        self.local_catalog = None
         root = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
         root.add_widget(Label(text="MAT OBD2 • Clio II 2003 1.2 16V",
                               size_hint_y=None, height=dp(44)))
@@ -49,9 +52,14 @@ class MatObdApp(App):
         compare.bind(on_release=self.compare_saved)
         storage.add_widget(compare)
         root.add_widget(storage)
-        catalog = Button(text="Bazy ECU — X65", size_hint_y=None, height=dp(44))
+        dbbar = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(4))
+        catalog = Button(text="Bazy ECU — X65")
         catalog.bind(on_release=self.open_catalog)
-        root.add_widget(catalog)
+        dbbar.add_widget(catalog)
+        importer = Button(text="Importuj DDT JSON")
+        importer.bind(on_release=self.import_catalog)
+        dbbar.add_widget(importer)
+        root.add_widget(dbbar)
         for names in (("Sterowniki", "Parametry", "Usterki"), ("UCH", "Historia", "ELM327")):
             bar = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(4))
             for name in names:
@@ -73,8 +81,49 @@ class MatObdApp(App):
 
     def open_catalog(self, *_):
         self.scroll.scroll_y = 1
-        self.body.text = catalog_text()
+        if self.local_catalog is None:
+            self.body.text = catalog_text()
+        else:
+            synthetic = bool(self.current_session and (
+                self.current_session.get("synthetic") is True or
+                self.current_session.get("fault_inventory", {}).get("vehicle_id") == "DEMO-SYNTHETIC"))
+            self.body.text = link_text(self.current_report, self.local_catalog, synthetic)
         self.status.text = "Katalog źródeł • zgodność pojazdu niepotwierdzona"
+
+    def import_catalog(self, *_):
+        panel = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
+        panel.add_widget(Label(text="Wklej lokalny JSON z importera X65",
+                               size_hint_y=None, height=dp(44)))
+        entry = TextInput(multiline=True, hint_text="JSON katalogu, nie surowe XML")
+        panel.add_widget(entry)
+        result = Label(text="Dane tylko w pamięci, bez transmisji.",
+                       size_hint_y=None, height=dp(44))
+        panel.add_widget(result)
+        actions = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(4))
+        load = Button(text="Wczytaj")
+        clear = Button(text="Usuń katalog")
+        close = Button(text="Zamknij")
+        popup = Popup(title="Lokalny katalog DDT", content=panel, size_hint=(0.95, 0.85))
+        def evaluate(*_args):
+            try:
+                catalog = decode_catalog(entry.text)
+            except (ValueError, TypeError, RecursionError, OverflowError):
+                result.text = "Nieprawidłowy katalog. Poprzedni pozostaje bez zmian."
+                return
+            self.local_catalog = catalog
+            popup.dismiss()
+            self.open_catalog()
+        def discard(*_args):
+            self.local_catalog = None
+            popup.dismiss()
+            self.open_catalog()
+        load.bind(on_release=evaluate)
+        clear.bind(on_release=discard)
+        close.bind(on_release=popup.dismiss)
+        for button in (load, clear, close):
+            actions.add_widget(button)
+        panel.add_widget(actions)
+        popup.open()
 
     def open_elm(self, *_):
         panel = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
@@ -141,6 +190,7 @@ class MatObdApp(App):
         except OSError:
             self.views = {}
             self.current_session = None
+            self.current_report = None
             self.status.text = "Brak pliku demonstracyjnego"
             self.body.text = "Nie wczytano danych."
             return
@@ -149,12 +199,14 @@ class MatObdApp(App):
     def load_report(self, *_):
         self.views = {}
         self.current_session = None
+        self.current_report = None
         self.body.text = "Brak danych."
         try:
             raw = decode_session(self.entry.text)
             report = build_report(raw, raw.get("previous_fault_inventory"))
             self.views = sections(report)
             self.current_session = raw
+            self.current_report = report
             self.status.text = ("SYMULACJA • dane fikcyjne, nie z samochodu" if raw.get("synthetic") is True
                                 else "Raport offline • dane z wprowadzonego zapisu")
             self.show("Sterowniki")
