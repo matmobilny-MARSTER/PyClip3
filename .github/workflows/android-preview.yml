@@ -7,9 +7,13 @@ on:
       - 'buildozer.spec'
       - 'tools/**'
       - 'profiles/**'
+      - 'demo/**'
       - '.github/workflows/android-preview.yml'
 permissions:
   contents: read
+concurrency:
+  group: mat-obd2-preview-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
   preview:
     runs-on: ubuntu-24.04
@@ -23,6 +27,14 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-agp8.11-gradle8.14.3-${{ hashFiles('buildozer.spec') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-agp8.11-gradle8.14.3-
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -31,7 +43,14 @@ jobs:
       - name: Run regression tests
         run: python3 -m unittest discover -s tests -v
       - name: Build MAT OBD2 offline preview
-        run: buildozer -v android debug
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if buildozer -v android debug 2>&1 | tee "$RUNNER_TEMP/mat-build.log"; then exit 0; fi
+            if ! grep -Eq 'status code 429|Too Many Requests' "$RUNNER_TEMP/mat-build.log"; then exit 1; fi
+            if [ "$attempt" -eq 3 ]; then exit 1; fi
+            sleep "$((attempt * 60))"
+          done
       - name: Qualify native libraries
         run: |
           set -euo pipefail
@@ -53,12 +72,14 @@ jobs:
       - name: Stage qualified offline APK
         run: |
           mkdir -p dist
-          cp bin/*.apk dist/MAT-OBD2-0.1.0-offline-arm64-debug.apk
+          version=$(sed -n 's/^version = //p' buildozer.spec)
+          test -n "$version"
+          cp bin/*.apk "dist/MAT-OBD2-${version}-offline-arm64-debug.apk"
           cd dist
           sha256sum *.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: MAT-OBD2-0.1.0-offline-arm64
+          name: MAT-OBD2-offline-arm64-${{ github.run_id }}
           path: dist/
           if-no-files-found: error
           retention-days: 14
