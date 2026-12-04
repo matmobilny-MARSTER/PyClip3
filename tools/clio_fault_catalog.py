@@ -1,5 +1,5 @@
 """Small Polish fault-label catalogue. No repair commands or vehicle I/O."""
-CATALOG_VERSION = "2026.12.04.1"
+CATALOG_VERSION = "2026.12.04.2"
 GENERIC_SOURCE = "https://carscan.app/en/codes/"
 RENAULT_SOURCE = "https://www.infoclio.com/interpr_eacute_tation_des_d_eacute_fauts-193.html"
 GENERIC = {
@@ -23,6 +23,18 @@ DF_5NR_24_04 = {
     "DF018": "Obwód grzałki sondy lambda przed katalizatorem",
     "DF045": "Sygnał czujnika ciśnienia w kolektorze dolotowym",
     "DF061": "Obwód cewki zapłonowej cylindrów 1 i 4",
+    "DF006": "Nieprawidłowość obwodu czujnika spalania stukowego",
+    "DF010": "Obwód wolnego biegu wentylatora chłodnicy",
+    "DF014": "Obwód zaworu odpowietrzania pochłaniacza par paliwa",
+    "DF062": "Obwód cewki zapłonowej cylindrów 2 i 3",
+    "DF064": "Nieprawidłowa informacja o prędkości pojazdu",
+    "DF076": "Nieprawidłowość obwodu przekaźnika głównego",
+    "DF084": "Obwód wtryskiwacza cylindra 1",
+    "DF085": "Obwód wtryskiwacza cylindra 2",
+    "DF086": "Obwód wtryskiwacza cylindra 3",
+    "DF087": "Obwód wtryskiwacza cylindra 4",
+    "DF102": "Nieprawidłowa praca sondy lambda przed katalizatorem",
+    "DF106": "Nieprawidłowa praca katalizatora",
 }
 
 def describe_fault(module_id, code, identity=None):
