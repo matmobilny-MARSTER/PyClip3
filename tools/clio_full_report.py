@@ -27,9 +27,12 @@ def build_report(session, previous=None):
         else:
             accepted.append(sample)
     stats = summarize(accepted)
+    identities = {(m['module_id'], m['ecu_id']): m.get('identity')
+                  for m in faults['modules']}
     modules = []
     for module in (*MODULES, *sorted({key[0] for key in entries} - set(MODULES))):
         records = [{"ecu_id": ecu, "scan_state": state,
+                    "identity": identities.get((mid, ecu)),
                     "faults": [{"code": c, "status": s} for c, s in sorted(codes.items())]}
                    for (mid, ecu), (state, codes) in sorted(entries.items()) if mid == module]
         modules.append({"module_id": module, "records": records,
