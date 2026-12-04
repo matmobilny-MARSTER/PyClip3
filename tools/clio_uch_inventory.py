@@ -7,9 +7,12 @@ CATALOG = {
     "auto_lock": ("Automatyczne ryglowanie drzwi", "candidate"),
     "auto_relock": ("Automatyczne ponowne ryglowanie", "candidate"),
     "courtesy_light": ("Czasowe oświetlenie wnętrza", "candidate"),
-    "variable_wipers": ("Zmienny interwał wycieraczek", "candidate"),
-    "rain_sensor": ("Czujnik deszczu", "candidate"),
-    "daytime_lights": ("Światła dzienne", "candidate"),
+    "variable_wipers": ("Zmienny interwał wycieraczek", "documented_family"),
+    "rear_wiper_reverse": ("Tylna wycieraczka powiązana z biegiem wstecznym", "documented_family"),
+    "rain_sensor": ("Czujnik deszczu", "documented_family"),
+    "automatic_headlamps": ("Automatyczne światła mijania", "documented_family"),
+    "headlamp_washers": ("Spryskiwacze reflektorów", "documented_variant"),
+    "daytime_lights": ("Światła dzienne (wariant fabryczny)", "documented_variant"),
     "indicator_sound": ("Sygnał dźwiękowy kierunkowskazów", "candidate"),
     "remote_windows": ("Domykanie szyb pilotem", "unconfirmed"),
     "comfort_indicators": ("Komfortowe kierunkowskazy", "unconfirmed"),
@@ -60,7 +63,9 @@ def build_inventory(record):
     for key, (label, catalog_status) in CATALOG.items():
         status, value, evidence = indexed.get(key, ("unknown", None, None))
         rows.append(dict(feature=key, label=label, catalog_status=catalog_status,
-                         status=status, value=value, evidence=evidence))
+                         status=status, value=value, evidence=evidence,
+                         catalog_source=("https://www.infoclio.com/pr_eacute_liminaire-244.html"
+                                         if catalog_status.startswith("documented_") else None)))
     return dict(schema_version=1, ecu_id=ecu if identified else None,
                 family=family if identified else None, scan_state=state,
                 features=rows, read_only=True,
