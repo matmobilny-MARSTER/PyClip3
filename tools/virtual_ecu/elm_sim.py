@@ -1,6 +1,7 @@
 """Offline synthetic ELM/OBD emulator. No hardware transport or ECU writes."""
 import argparse
 import socketserver
+import time
 from dataclasses import dataclass
 
 # Entirely fictional fixtures; not extracted Renault specifications.
@@ -85,6 +86,10 @@ class ElmSession:
         sep = "\r\n" if self.linefeeds else "\r"
         return ((cmd + sep if echo else "") + answer + sep + ">").encode("ascii")
 
+# Transport faults apply only to the explicitly simulated read requests.
+READ_COMMANDS = frozenset({"0100", "0105", "010C", "010D", "03"})
+WIRE_FAULTS = ("none", "delay", "fragment", "truncate", "disconnect", "malformed", "oversize")
+
 class Handler(socketserver.BaseRequestHandler):
     def handle(self):
         session = ElmSession(self.server.scenario)
@@ -97,8 +102,28 @@ class Handler(socketserver.BaseRequestHandler):
                     return
                 for c in block:
                     if c == 13:
-                        self.request.sendall(session.reply(buf.decode("ascii", "replace")))
+                        raw = buf.decode("ascii", "replace")
                         buf.clear()
+                        normalized = "".join(raw.upper().split()) or session.previous
+                        response = session.reply(raw)
+                        fault = self.server.wire_fault if normalized in READ_COMMANDS else "none"
+                        if fault == "delay":
+                            time.sleep(self.server.delay_seconds)
+                        elif fault == "disconnect":
+                            return
+                        elif fault == "truncate":
+                            self.request.sendall(response[:-1])
+                            return
+                        elif fault == "malformed":
+                            response = b"NOT HEX\r>"
+                        elif fault == "oversize":
+                            response = b"X" * 8192 + b">"
+                        if fault == "fragment":
+                            for i in range(0, len(response), 2):
+                                self.request.sendall(response[i:i+2])
+                                time.sleep(0.002)
+                        else:
+                            self.request.sendall(response)
                     elif c != 10:
                         if len(buf) >= 512:
                             return
@@ -109,15 +134,25 @@ class Handler(socketserver.BaseRequestHandler):
 class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
-    def __init__(self, port=0, scenario="idle"):
+    def __init__(self, port=0, scenario="idle", wire_fault="none", delay_seconds=0.25):
+        if scenario not in (*PROFILES, "no-data", "bus-error"):
+            raise ValueError("unknown scenario")
+        if wire_fault not in WIRE_FAULTS:
+            raise ValueError("unknown wire fault")
+        if not 0 <= delay_seconds <= 5:
+            raise ValueError("delay out of range")
         self.scenario = scenario
+        self.wire_fault = wire_fault
+        self.delay_seconds = delay_seconds
         super().__init__(("127.0.0.1", port), Handler)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=35000)
     parser.add_argument("--scenario", choices=[*PROFILES, "no-data", "bus-error"], default="idle")
+    parser.add_argument("--wire-fault", choices=WIRE_FAULTS, default="none")
+    parser.add_argument("--delay-seconds", type=float, default=0.25)
     args = parser.parse_args()
-    with Server(args.port, args.scenario) as server:
+    with Server(args.port, args.scenario, args.wire_fault, args.delay_seconds) as server:
         print(f"Virtual ECU on {server.server_address}", flush=True)
         server.serve_forever()
