@@ -1,21 +1,10 @@
 """Offline summaries of recorded MAT OBD2 samples; no vehicle communication."""
 import argparse
 import json
-import math
 import statistics
 from collections import defaultdict
 
-UNITS = {
-    "engine_speed": "rpm", "coolant_temperature": "°C",
-    "intake_air_temperature": "°C", "manifold_pressure": "kPa",
-    "battery_voltage": "V", "fuel_trim_short": "%",
-    "fuel_trim_long": "%", "throttle_position": "%",
-    "pedal_position": "%", "lambda_upstream_voltage": "V",
-    "lambda_downstream_voltage": "V",
-}
-
-def numeric(value):
-    return type(value) in (float, int) and math.isfinite(value)
+from tools.clio_units import UNITS, numeric, supported_unit, normalize_value
 
 def summarize(samples):
     """Samples: key, unit, value, quality, t_s, source, ecu_id."""
@@ -29,7 +18,8 @@ def summarize(samples):
         if not isinstance(key, str) or key not in UNITS:
             rejected["unknown_parameter"] += 1
             continue
-        if row.get("unit") != UNITS[key]:
+        unit = row.get("unit")
+        if not supported_unit(key, unit):
             rejected["unit_mismatch"] += 1
             continue
         if row.get("quality") != "valid" or not numeric(row.get("value")):
@@ -43,13 +33,20 @@ def summarize(samples):
         if not all(isinstance(s, str) and s.strip() for s in (ecu, source)):
             rejected["missing_provenance"] += 1
             continue
-        groups[(key, ecu, source)].append((t, row["value"]))
+        try:
+            value = normalize_value(key, unit, row["value"])
+        except ValueError:
+            rejected["conversion_failed"] += 1
+            continue
+        groups[(key, ecu, source)].append((t, value, unit))
     output = []
     for (key, ecu, source), pairs in sorted(groups.items()):
         # Conflicting samples with the same timestamp are excluded.
         by_time = defaultdict(set)
-        for t, value in pairs:
+        units_by_time = defaultdict(set)
+        for t, value, unit in pairs:
             by_time[t].add(value)
+            units_by_time[t].add(unit)
         clean = []
         for t, values in sorted(by_time.items()):
             if len(values) != 1:
@@ -61,6 +58,7 @@ def summarize(samples):
         values = [v for _, v in clean]
         output.append({
             "key": key, "unit": UNITS[key], "ecu_id": ecu, "source": source,
+            "input_units": sorted({u for t, _ in clean for u in units_by_time[t]}),
             "count": len(values), "duration_s": clean[-1][0] - clean[0][0],
             "minimum": min(values), "maximum": max(values),
             "mean": statistics.mean(values), "median": statistics.median(values),

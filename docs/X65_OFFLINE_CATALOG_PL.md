@@ -20,3 +20,7 @@ Uruchomiono importer z commitu `89f8f4c62dadd3263dc79a34f5fc3b46bd773528`, blob 
 ## Integracja z aplikacją
 
 W widoku „Importuj DDT JSON” wklej lokalny wynik importera (maks. 512 KiB). Katalog pozostaje wyłącznie w pamięci aplikacji i można go usunąć. Walidator sprawdza schemat, zakres liczników, unikalność SHA-256, listy skrótów i zgodność sum. Raport odczytowy może zawierać `identity.ddt` z czterema pełnymi polami `DiagVersion`, `Supplier`, `Soft`, `Version` pochodzącymi z rzeczywistego zapisu. Brak danych, wieloznaczność, katalog niepełny, brak odpowiedzi i symulacja są wyświetlane osobno. Nie wyprowadza się tych pól z identyfikacji CLIP. Wynik nie potwierdza autentyczności zaimportowanego JSON ani zgodności fizycznego ECU. Brak komunikacji z pojazdem i publikacji danych użytkownika. Nowe testy są syntetyczne.
+
+## Normalizacja jednostek pomiarowych (offline)
+
+Wprowadzono jawne konwersje już zdekodowanych wartości do jednostek raportu: °F i K do °C, Pa/hPa/mbar/bar do kPa, mV do V oraz r/min i rev/min do rpm. Nie przeliczamy nieopisanych proporcji na procenty, nie rozpoznajemy jednostek heurystycznie i nie interpretujemy surowych ramek. Niepoprawne wartości i jednostki są odrzucane, a normalizacja odbywa się przed kontrolą duplikatów i konfliktów czasowych. Raport zachowuje listę jednostek źródłowych dla zaakceptowanych próbek. Przeliczenia jednostek nie zastępują kwalifikacji wzorów Scaled DDT, która wymaga oryginalnej definicji, pełnej identyfikacji i zapisanych odpowiedzi. Testy są syntetyczne; nie kwalifikują fizycznego ECU.
