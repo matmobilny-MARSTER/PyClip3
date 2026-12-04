@@ -33,7 +33,8 @@ class LabClient:
         self.close()
         try:
             self.sock = socket.create_connection(("127.0.0.1", self.port), self.timeout)
-            self._exchange("ATE0")
+            if self._exchange("ATE0").splitlines() != ["ATE0", "OK"]:
+                raise LabProtocolError("unexpected handshake")
         except OSError as exc:
             self.close()
             raise LabDisconnected("connection failed") from exc
