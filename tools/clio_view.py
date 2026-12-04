@@ -1,4 +1,6 @@
 """Polish presentation for the validated offline Clio II report."""
+from tools.clio_fault_catalog import describe_fault
+
 MODULE_NAMES = dict(engine="Silnik", uch="UCH – elektronika nadwozia",
                     abs="ABS", airbag="Poduszki powietrzne (SRS)",
                     eps="Wspomaganie kierownicy", instrument_cluster="Zestaw wskaźników",
@@ -29,7 +31,9 @@ def sections(report):
             if not record["faults"]:
                 faults.append(f"{name}: brak zapisanych obserwacji ({state})")
             for fault in record["faults"]:
-                faults.append(f"{name} • {fault['code']} • {FAULT_NAMES[fault['status']]}")
+                desc = describe_fault(module["module_id"], fault["code"], record.get("identity"))
+                label = desc["label"] if desc else "Brak opisu dla tej wersji ECU"
+                faults.append(f"{name} • {fault['code']} • {FAULT_NAMES[fault['status']]}\n{label}")
     for s in report["parameters"]["series"]:
         name = PARAM_NAMES.get(s["key"], s["key"])
         params.append(f"{name} • {s['ecu_id']}\nŚrednia {s['mean']:.2f} {s['unit']} | min {s['minimum']:.2f} | max {s['maximum']:.2f}\nLiczba próbek: {s['count']}")
