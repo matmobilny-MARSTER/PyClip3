@@ -16,6 +16,7 @@ from tools.elm_view import describe_capture
 from tools.clio_compare import comparison_text
 from tools.clio_db_catalog import catalog_text
 from tools.clio_catalog_link import decode_catalog, link_text
+from tools.clio_simulator_view import open_simulator
 
 class MatObdApp(App):
     title = "MAT OBD2"
@@ -40,7 +41,14 @@ class MatObdApp(App):
         root.add_widget(load)
         demo = Button(text="Tryb demonstracyjny (symulacja)", size_hint_y=None, height=dp(44))
         demo.bind(on_release=self.load_demo)
-        root.add_widget(demo)
+        demobar = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(4))
+        demo.text = "Raport demo"
+        demo.size_hint_y = 1
+        demobar.add_widget(demo)
+        simulator = Button(text="Emulator offline")
+        simulator.bind(on_release=lambda *_: open_simulator())
+        demobar.add_widget(simulator)
+        root.add_widget(demobar)
         storage = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(4))
         save = Button(text="Zapisz lokalnie")
         save.bind(on_release=self.save_session)
