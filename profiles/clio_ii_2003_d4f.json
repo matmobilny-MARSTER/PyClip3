@@ -10,8 +10,44 @@
     "fuel": "petrol",
     "engine_family_candidate": "D4F",
     "power_kw_candidate": 55,
-    "ecu_family_candidate": "Magneti Marelli IAW 5NR",
-    "identification_required": true
+    "ecu_family_candidate": "Magneti Marelli 5NR / IAW 5NR2",
+    "identification_required": true,
+    "type_code": "BB0W",
+    "wmi": "VF1",
+    "year_source": "user_report",
+    "engine_variant_candidates": [
+      "D4F 712",
+      "D4F 706"
+    ],
+    "gearbox_candidates": [
+      "JB1",
+      "JH1"
+    ],
+    "ecu_hardware_candidates": [
+      "IAW 5NR2.C2",
+      "IAW 5NR2.C5"
+    ],
+    "ecu_program": null,
+    "ecu_vdiag": null,
+    "uch_family_candidates": [
+      "N2",
+      "N3"
+    ],
+    "factory_equipment_confirmed": false,
+    "sources": [
+      {
+        "scope": "type_catalog",
+        "url": "https://partsouq.com/en/catalog/genuine/pick?c=Renault&model=Clio+II+%28PR+1247%29&ssd=%24%2AKwEDWSZJBQAAAAD6UKWl%24"
+      },
+      {
+        "scope": "engine_family_manual",
+        "url": "https://studylib.net/doc/25734722/kangoo-clio2-engines-workshop-manual"
+      },
+      {
+        "scope": "ecu_part_example_not_exact_fit",
+        "url": "https://ecooparts.com/recambio-automovil-segunda-mano/centralita-motor-uce/renault/clio-ii-bb-cb/52618704_centralita-motor-uce-8200285314-renault-clio-ii-bb-cb-12-16v-bb05-bb0w-bb11-bb27-bb2t-bb2u-bb2v-cb05.html"
+      }
+    ]
   },
   "transport": {
     "adapter": "ELM327 Bluetooth Classic",
@@ -59,6 +95,12 @@
         "id": "hvac",
         "priority": 6,
         "availability": "detect"
+      },
+      {
+        "id": "eps",
+        "priority": 7,
+        "availability": "detect",
+        "mode": "fault_information_only"
       }
     ],
     "dashboard": [
@@ -99,5 +141,6 @@
     "show_stale_values": false,
     "save_local_report": true
   },
-  "status": "candidate_not_validated_on_vehicle"
+  "status": "type_catalog_matched_vehicle_equipment_unverified",
+  "privacy": "Only the non-unique WMI and type code are retained. No full VIN or serial number."
 }
