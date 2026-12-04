@@ -13,6 +13,7 @@ from tools.clio_full_report import build_report
 from tools.clio_view import sections
 from tools.clio_storage import decode_session, save_last, load_last
 from tools.elm_view import describe_capture
+from tools.clio_compare import comparison_text
 
 class MatObdApp(App):
     title = "MAT OBD2"
@@ -43,6 +44,9 @@ class MatObdApp(App):
         restore.bind(on_release=self.restore_session)
         storage.add_widget(save)
         storage.add_widget(restore)
+        compare = Button(text="Porównaj")
+        compare.bind(on_release=self.compare_saved)
+        storage.add_widget(compare)
         root.add_widget(storage)
         for names in (("Sterowniki", "Parametry", "Usterki"), ("UCH", "Historia", "ELM327")):
             bar = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(4))
@@ -89,6 +93,19 @@ class MatObdApp(App):
         actions.add_widget(close)
         panel.add_widget(actions)
         popup.open()
+
+    def compare_saved(self, *_):
+        try:
+            if self.current_session is None:
+                raise ValueError("No current session")
+            previous = load_last(self.user_data_dir)
+            text = comparison_text(previous, self.current_session)
+        except (OSError, ValueError, TypeError, KeyError, OverflowError, RecursionError):
+            self.status.text = "Brak porównywalnego raportu lokalnego"
+            return
+        self.scroll.scroll_y = 1
+        self.body.text = text
+        self.status.text = "Porównanie z zapisanym raportem • offline"
 
     def save_session(self, *_):
         try:
