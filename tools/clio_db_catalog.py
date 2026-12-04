@@ -59,6 +59,48 @@ def target_path(root, index, href):
         raise ValueError("Target outside selected root")
     return result
 
+IDENT_FIELDS = ("DiagVersion", "Supplier", "Soft", "Version")
+
+def identification_key(values):
+    """Exact DDT identifiers only; never infer CLIP program or VDIAG."""
+    if not isinstance(values, dict):
+        return None
+    parts = []
+    for field in IDENT_FIELDS:
+        value = values.get(field)
+        if not isinstance(value, str) or not re.fullmatch(r"[0-9A-Fa-f]{1,16}", value.strip()):
+            return None
+        parts.append(value.strip().upper())
+    return hashlib.sha256("|".join(parts).encode("ascii")).hexdigest()
+
+def identification_keys(tree):
+    return {key for node in tree.iter() if tag(node) == "autoident"
+            if (key := identification_key(node.attrib)) is not None}
+
+def definition_counts(doc):
+    counts = dict.fromkeys(("data", "dtc", "request", "autoident", "scaled", "list"), 0)
+    for node in doc.iter():
+        name = tag(node)
+        if name in counts and name != "dtc":
+            counts[name] += 1
+        if name == "device" and node.attrib.get("DTC", "").strip():
+            counts["dtc"] += 1
+    return counts
+
+def match_identity(result, observed):
+    """Return candidate definition hashes, not a confirmed physical ECU."""
+    key = identification_key(observed)
+    if key is None:
+        return {"status": "incomplete_or_invalid", "candidates": []}
+    candidates = sorted({row["sha256"] for row in result["unique_files"]
+                         if key in row.get("identity_keys", [])})
+    if result.get("unreadable_targets") != 0:
+        status = "incomplete_catalog"
+    else:
+        status = "unique_candidate" if len(candidates) == 1 else (
+            "ambiguous" if candidates else "unmatched")
+    return {"status": status, "candidates": candidates}
+
 def inventory(root, index):
     root = Path(root).resolve()
     index = Path(index).resolve()
@@ -75,19 +117,20 @@ def inventory(root, index):
         try:
             path = target_path(root, index, href)
             doc, digest = read_xml(path)
-            counts = {name: 0 for name in ("data", "dtc", "request")}
-            for node in doc.iter():
-                name = tag(node)
-                if name in counts:
-                    counts[name] += 1
-            files[digest] = {"sha256": digest, "xml_elements": counts}
+            counts = definition_counts(doc)
+            keys = identification_keys(target) & identification_keys(doc)
+            if digest not in files:
+                files[digest] = {"sha256": digest, "xml_elements": counts, "identity_keys": []}
+            files[digest]["identity_keys"] = sorted(set(files[digest]["identity_keys"]) | keys)
         except (OSError, ValueError, ET.ParseError, RuntimeError):
             errors += 1
     return {"schema_version": 1, "platform": "X65", "kind": "local_xml_inventory",
             "index_sha256": index_hash, "targets": len(targets),
             "explicit_x65_targets": len(selected), "unreadable_targets": errors,
             "unique_files": sorted(files.values(), key=lambda row: row["sha256"]),
-            "vehicle_match": "unverified", "read_only": True}
+            "vehicle_match": "unverified", "read_only": True,
+            "totals": {key: sum(row["xml_elements"][key] for row in files.values())
+                       for key in ("data", "dtc", "request", "autoident", "scaled", "list")}}
 
 def catalog_text():
     lines = ["KATALOG BAZ ECU — X65", "",
