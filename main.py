@@ -8,9 +8,11 @@ from kivy.uix.button import Button
 from kivy.uix.label import Label
 from kivy.uix.scrollview import ScrollView
 from kivy.uix.textinput import TextInput
+from kivy.uix.popup import Popup
 from tools.clio_full_report import build_report
 from tools.clio_view import sections
 from tools.clio_storage import decode_session, save_last, load_last
+from tools.elm_view import describe_capture
 
 class MatObdApp(App):
     title = "MAT OBD2"
@@ -42,11 +44,14 @@ class MatObdApp(App):
         storage.add_widget(save)
         storage.add_widget(restore)
         root.add_widget(storage)
-        for names in (("Sterowniki", "Parametry", "Usterki"), ("UCH", "Historia")):
+        for names in (("Sterowniki", "Parametry", "Usterki"), ("UCH", "Historia", "ELM327")):
             bar = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(4))
             for name in names:
                 button = Button(text=name)
-                button.bind(on_release=lambda _button, n=name: self.show(n))
+                if name == "ELM327":
+                    button.bind(on_release=self.open_elm)
+                else:
+                    button.bind(on_release=lambda _button, n=name: self.show(n))
                 bar.add_widget(button)
             root.add_widget(bar)
         scroll = self.scroll = ScrollView()
@@ -57,6 +62,33 @@ class MatObdApp(App):
         scroll.add_widget(self.body)
         root.add_widget(scroll)
         return root
+
+    def open_elm(self, *_):
+        panel = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
+        panel.add_widget(Label(text="Analiza zapisanej odpowiedzi ELM327 (offline)",
+                               size_hint_y=None, height=dp(44)))
+        entry = TextInput(hint_text="Wklej pojedynczą zapisaną odpowiedź adaptera",
+                          multiline=True)
+        panel.add_widget(entry)
+        result = Label(text="Nie wykonuje połączeń ani poleceń.",
+                       size_hint_y=None, height=dp(110))
+        result.bind(size=lambda w, s: setattr(w, "text_size", (s[0], s[1])))
+        panel.add_widget(result)
+        actions = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(4))
+        analyze = Button(text="Analizuj")
+        close = Button(text="Zamknij")
+        popup = Popup(title="Diagnostyka ELM327", content=panel, size_hint=(0.95, 0.85))
+        def evaluate(*_args):
+            try:
+                result.text = describe_capture(entry.text)
+            except ValueError:
+                result.text = "Nieprawidłowy lub zbyt długi zapis."
+        analyze.bind(on_release=evaluate)
+        close.bind(on_release=popup.dismiss)
+        actions.add_widget(analyze)
+        actions.add_widget(close)
+        panel.add_widget(actions)
+        popup.open()
 
     def save_session(self, *_):
         try:
