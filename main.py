@@ -105,10 +105,13 @@ class MatObdApp(App):
         entry = TextInput(hint_text="Wklej pojedynczą zapisaną odpowiedź adaptera",
                           multiline=True)
         panel.add_widget(entry)
+        result_scroll = ScrollView(size_hint_y=1)
         result = Label(text="Nie wykonuje połączeń ani poleceń.",
-                       size_hint_y=None, height=dp(110))
-        result.bind(size=lambda w, s: setattr(w, "text_size", (s[0], s[1])))
-        panel.add_widget(result)
+                       size_hint_y=None, halign="left", valign="top")
+        result.bind(width=lambda w, value: setattr(w, "text_size", (value, None)))
+        result.bind(texture_size=lambda w, value: setattr(w, "height", value[1]+dp(12)))
+        result_scroll.add_widget(result)
+        panel.add_widget(result_scroll)
         actions = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(4))
         analyze = Button(text="Analizuj")
         close = Button(text="Zamknij")
