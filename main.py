@@ -14,6 +14,7 @@ from tools.clio_view import sections
 from tools.clio_storage import decode_session, save_last, load_last
 from tools.elm_view import describe_capture
 from tools.clio_compare import comparison_text
+from tools.clio_db_catalog import catalog_text
 
 class MatObdApp(App):
     title = "MAT OBD2"
@@ -48,6 +49,9 @@ class MatObdApp(App):
         compare.bind(on_release=self.compare_saved)
         storage.add_widget(compare)
         root.add_widget(storage)
+        catalog = Button(text="Bazy ECU — X65", size_hint_y=None, height=dp(44))
+        catalog.bind(on_release=self.open_catalog)
+        root.add_widget(catalog)
         for names in (("Sterowniki", "Parametry", "Usterki"), ("UCH", "Historia", "ELM327")):
             bar = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(4))
             for name in names:
@@ -66,6 +70,11 @@ class MatObdApp(App):
         scroll.add_widget(self.body)
         root.add_widget(scroll)
         return root
+
+    def open_catalog(self, *_):
+        self.scroll.scroll_y = 1
+        self.body.text = catalog_text()
+        self.status.text = "Katalog źródeł • zgodność pojazdu niepotwierdzona"
 
     def open_elm(self, *_):
         panel = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
