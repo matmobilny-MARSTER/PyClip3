@@ -52,8 +52,8 @@ class Replay:
             if not isinstance(sample, dict) or set(sample) != {"command", "response"}:
                 raise ValueError("unexpected sample fields")
             command = sample["command"]
-            grouped[command if isinstance(command, str) else ""] .append(
-                validate_sample(command, sample["response"]))
+            response = validate_sample(command, sample["response"])
+            grouped[command].append(response)
         self.samples = MappingProxyType({key: tuple(value) for key, value in grouped.items()})
 
     @classmethod
