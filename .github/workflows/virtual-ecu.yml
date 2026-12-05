@@ -1,0 +1,27 @@
+name: MAT OBD2 Virtual ECU Lab
+on:
+  push:
+    branches: [main, 'lab/virtual-ecu']
+    paths:
+      - 'tools/virtual_ecu/**'
+      - '.github/workflows/virtual-ecu.yml'
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  emulator-tests:
+    timeout-minutes: 5
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run virtual ECU unit and TCP integration tests
+        run: python -m unittest discover -s tools/virtual_ecu -v

@@ -8,7 +8,7 @@ MODULE_NAMES = dict(engine="Silnik", uch="UCH – elektronika nadwozia",
 SCAN_NAMES = dict(complete="Odczyt kompletny", partial="Odczyt częściowy",
                   no_response="Brak odpowiedzi", unsupported="Nieobsługiwany")
 FAULT_NAMES = dict(present="Obecny", stored="Zapisany", pending="Oczekujący", unknown="Nieznany")
-PARAM_NAMES = dict(engine_speed="Obroty silnika", coolant_temperature="Temperatura cieczy",
+PARAM_NAMES = dict(engine_speed="Obroty silnika", vehicle_speed="Prędkość pojazdu", coolant_temperature="Temperatura cieczy",
                    intake_air_temperature="Temperatura dolotu", manifold_pressure="Ciśnienie MAP",
                    battery_voltage="Napięcie zasilania", fuel_trim_short="Korekta krótkoterminowa",
                    fuel_trim_long="Korekta długoterminowa", throttle_position="Położenie przepustnicy",
@@ -37,6 +37,13 @@ def sections(report):
     for s in report["parameters"]["series"]:
         name = PARAM_NAMES.get(s["key"], s["key"])
         params.append(f"{name} • {s['ecu_id']}\nŚrednia {s['mean']:.2f} {s['unit']} | min {s['minimum']:.2f} | max {s['maximum']:.2f}\nLiczba próbek: {s['count']}")
+        input_units = s.get("input_units", [])
+        if input_units and input_units != [s["unit"]]:
+            params[-1] += "\nJednostki źródłowe: " + ", ".join(input_units)
+    rejected = report["parameters"].get("rejected", {})
+    if rejected:
+        params.append("Odrzucone próbki: " + str(sum(rejected.values())) +
+                      "\nNie są uwzględniane w statystykach.")
     if report["uch"] is not None:
         for f in report["uch"]["features"]:
             state = ("Aktywna" if f["value"] else "Nieaktywna") if f["status"] == "observed" else ("Nieobsługiwana" if f["status"] == "unsupported" else "Niezweryfikowana")
