@@ -1,4 +1,4 @@
-# MAT OBD2 Virtual ECU Lab v0.2
+# MAT OBD2 Virtual ECU Lab v0.3
 
 Isolated software simulator, not a real Renault ECU or a hardware interface.
 All fixtures are fictional and public-safe; do not commit VINs, proprietary
@@ -42,3 +42,11 @@ Tests exercise short/long delays, recovery, fragmented replies, EOF,
 malformed/oversize payloads, rejection of unsupported commands and 200
 consecutive synthetic reads. No Android application or physical ECU is
 connected by these tests.
+
+## Stability qualification v0.3
+
+The suite now includes eight concurrent independent clients (3,200 read
+requests), 100 connect/read/close cycles, 20 truncated-reply recovery
+cycles and 200 isolated reads against two simultaneous synthetic profiles.
+These are bounded regression tests on every CI platform, not a long-duration
+soak or physical ECU qualification. The tests use no vehicle interfaces.
