@@ -46,3 +46,13 @@ Odzyskano brakujące data2.cab z woluminów z01–z05 archiwum instalatora. Odcz
 Nowy moduł `tools/clio_clip_inventory.py`: lokalna kontrola sygnatur, rozmiarów i SHA-256 zestawu CAB; inwentaryzacja XML/INI po niezależnej ekstrakcji, rozdzielenie jawnego znacznika X65 w XML od wskazówki nazwy, deduplikacja, odrzucanie DTD i symlinków. Brak automatycznego mapowania do ECU; nie wyprowadza kodów DTC z nazwy. Polecenia lokalne: `python -m tools.clio_clip_inventory cab /lokalny/katalog/cab` oraz po niezależnej ekstrakcji `python -m tools.clio_clip_inventory extracted /lokalny/katalog/definicji`. Testy syntetyczne. Plików wynikowych i surowych nie umieszczać w publicznym repozytorium. Kwalifikacja na właściwych rozpakowanych XML CLIP nadal wymagana.
 
 CI 47442777828 zakończyło się SUCCESS po poprawce SDK. Testy statyczne 47443658880 i 47443651085 dla 0ba19f6b również SUCCESS.
+
+## Powtarzalny odzysk CAB z archiwum wieloczęściowego
+
+Moduł `tools/clio_clip_recover.py` pozwala powtórzyć wcześniejszy odzysk lokalnie, bez zależności od tymczasowych plików. Wymaga końcowego pliku ZIP oraz nazwanych oryginalnie woluminów .z01, .z02 itd. Odczytuje centralny katalog i nagłówki lokalne, obsługuje podział danych pomiędzy woluminami, strumieniowo weryfikuje długość, CRC32 i SHA-256. CLI wymaga zgodności rozmiarów i CRC32 trzech wybranych wpisów z poprzednim audytem. Inne wpisy nie są rozpakowywane. Nie obsługuje ZIP64 ani szyfrowania. Wymaga nowego katalogu docelowego, nie uruchamia instalatora. Dane wejściowe i wyjściowe należy przechowywać prywatnie, poza checkoutem repozytorium.
+
+```
+python -m tools.clio_clip_recover /prywatny/katalog/Archiwum_20261204_1553.zip /prywatny/katalog/clip-cab
+python -m tools.clio_clip_inventory cab /prywatny/katalog/clip-cab
+````
+Dalsza ekstrakcja InstallShield wymaga osobnego, działającego unshield w prywatnym izolowanym środowisku. Nowe testy wykorzystują własne syntetyczne ZIP-y, nie bazę Renault. W tym przebiegu środowisko wykonawcze nie odpowiadało, dlatego nie potwierdzono ponownej ekstrakcji na rzeczywistym archiwum. Kompilacja 47543628980 oraz kwalifikacja 47543638738 dla b4485335: SUCCESS.
