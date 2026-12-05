@@ -1,4 +1,4 @@
-# MAT OBD2 Virtual ECU Lab v0.4
+# MAT OBD2 Virtual ECU Lab v0.5
 
 Isolated software simulator, not a real Renault ECU or a hardware interface.
 All fixtures are fictional and public-safe; do not commit VINs, proprietary
@@ -69,3 +69,21 @@ Each new TCP connection gets an independent cursor, and exhaustion returns
 NO DATA without falling back to fictional engine readings. AT resets change
 formatting, not the replay position. Never publish raw logs, VINs or
 unlicensed database material; structural validation does not certify anonymity.
+
+## Local pair importer v0.5
+
+Run `python tools/virtual_ecu/import_pairs.py /local/input.tsv /local/replay.json`.
+The input is UTF-8 TSV with exactly two fields per line: a reviewed read
+request and its single normalized response payload (no address, timestamps,
+echo or prompt). Example synthetic input, with a literal tab separator:
+
+```text
+010C	41 0C 0C 80
+010D	41 0D 00
+```
+
+The importer normalizes hexadecimal case and spacing, filters unsupported
+requests and invalid responses, checks replay bounds, and prints aggregate
+counts only. It refuses to overwrite an existing file. This is not a
+parser for native PyClip/PyRen/Torque logs; a verified raw-log adapter is
+still required. The output must be manually reviewed before sharing.
