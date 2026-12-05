@@ -17,6 +17,7 @@ from tools.clio_compare import comparison_text
 from tools.clio_db_catalog import catalog_text
 from tools.clio_catalog_link import decode_catalog, link_text
 from tools.clio_simulator_view import open_simulator
+from tools.clio_dtc_view import open_dtc_index
 
 class MatObdApp(App):
     title = "MAT OBD2"
@@ -67,6 +68,9 @@ class MatObdApp(App):
         importer = Button(text="Importuj DDT JSON")
         importer.bind(on_release=self.import_catalog)
         dbbar.add_widget(importer)
+        dtc = Button(text="DTC DDT")
+        dtc.bind(on_release=self.open_dtc)
+        dbbar.add_widget(dtc)
         root.add_widget(dbbar)
         for names in (("Sterowniki", "Parametry", "Usterki"), ("UCH", "Historia", "ELM327")):
             bar = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(4))
@@ -86,6 +90,12 @@ class MatObdApp(App):
         scroll.add_widget(self.body)
         root.add_widget(scroll)
         return root
+
+    def open_dtc(self, *_):
+        synthetic = bool(self.current_session and (
+            self.current_session.get("synthetic") is True or
+            self.current_session.get("fault_inventory", {}).get("vehicle_id") == "DEMO-SYNTHETIC"))
+        open_dtc_index(self.current_report, self.local_catalog, synthetic)
 
     def open_catalog(self, *_):
         self.scroll.scroll_y = 1
