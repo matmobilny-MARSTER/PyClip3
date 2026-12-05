@@ -23,7 +23,8 @@ class VirtualPreviewTests(unittest.TestCase):
 
     def test_fault_visible(self):
         _, r = self.report("fault")
-        self.assertIn("P0300", " ".join(sections(r)["Usterki"]))
+        self.assertIn("P0130", " ".join(sections(r)["Usterki"]))
+        self.assertNotIn("P0300", " ".join(sections(r)["Usterki"]))
 
     def test_failures_never_show_fake_measurements(self):
         for scenario in ("no-data", "bus-error"):
