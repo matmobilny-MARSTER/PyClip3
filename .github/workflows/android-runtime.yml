@@ -38,17 +38,18 @@ jobs:
         run: |
           test -e /dev/kvm
           sudo chmod 666 /dev/kvm
-      - name: Install API 36 x86_64 system image
-        run: |
-          sdkmanager 'platform-tools' 'emulator' 'system-images;android-36;google_apis;x86_64'
+      - name: Prepare pinned SDK and API 36 x86_64 image
+        run: bash ci/android_runtime/setup_sdk.sh runtime
       - name: Stage CI-only runtime probe and ABI
         run: |
           cp ci/android_runtime/probe.py mat_runtime_probe.py
           sed -i 's/^android.archs = arm64-v8a$/android.archs = x86_64/' buildozer.spec
           grep -qx 'android.archs = x86_64' buildozer.spec
-          sed -i 's/^source.exclude_dirs = /source.exclude_dirs = ci,/' buildozer.spec
       - name: Build x86_64 runtime-only APK
-        run: buildozer -v android debug
+        run: |
+          mkdir -p runtime-report
+          set -o pipefail
+          buildozer -v android debug 2>&1 | tee runtime-report/build.log
       - name: Boot Android and exercise five Kivy scenarios
         run: |
           shopt -s nullglob

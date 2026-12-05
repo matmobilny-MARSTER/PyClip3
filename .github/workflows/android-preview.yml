@@ -12,6 +12,7 @@ on:
       - 'profiles/**'
       - 'demo/**'
       - '.github/workflows/android-preview.yml'
+      - 'ci/android_runtime/setup_sdk.sh'
 permissions:
   contents: read
 concurrency:
@@ -43,6 +44,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y git zip unzip autoconf automake libtool libltdl-dev libffi-dev libssl-dev libsqlite3-dev libbz2-dev liblzma-dev pkg-config zlib1g-dev libncurses-dev cmake gettext
           python -m pip install 'buildozer==1.6.0' 'Cython==0.29.37' setuptools wheel
+      - name: Prepare pinned Android SDK
+        run: bash ci/android_runtime/setup_sdk.sh build
       - name: Run regression tests
         run: python3 -m unittest discover -s tests -v
       - name: Build MAT OBD2 offline preview
@@ -66,9 +69,8 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           apks=(bin/*.apk)
-          sdk="$HOME/.buildozer/android/platform/android-sdk"
-          if [ ! -d "$sdk/build-tools" ]; then sdk="${ANDROID_HOME:?Android SDK missing}"; fi
-          tool=$(find "$sdk/build-tools" -type f -name zipalign | sort -V | tail -1)
+          sdk="${ANDROID_HOME:?Android SDK missing}"
+          tool="$sdk/build-tools/36.0.0/zipalign"
           test -n "$tool"
           "$tool" -c -P 16 -v 4 "${apks[0]}"
           "$(dirname "$tool")/apksigner" verify --verbose "${apks[0]}"
