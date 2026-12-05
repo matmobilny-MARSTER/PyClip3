@@ -89,6 +89,13 @@ jobs:
           test -n "$tool"
           "$tool" -c -P 16 -v 4 "${apks[0]}"
           "$(dirname "$tool")/apksigner" verify --verbose "${apks[0]}"
+      - name: Qualify offline APK contents
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(bin/*.apk)
+          test "${#apks[@]}" -eq 1
+          python tools/check_apk_content.py "${apks[0]}"
       - name: Stage qualified offline APK
         run: |
           mkdir -p dist
