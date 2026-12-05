@@ -40,6 +40,8 @@ jobs:
           sudo chmod 666 /dev/kvm
       - name: Prepare pinned SDK and API 36 x86_64 image
         run: bash ci/android_runtime/setup_sdk.sh runtime
+      - name: Create and validate AVD before compiling
+        run: bash ci/android_runtime/prepare_avd.sh
       - name: Stage CI-only runtime probe and ABI
         run: |
           cp ci/android_runtime/probe.py mat_runtime_probe.py
