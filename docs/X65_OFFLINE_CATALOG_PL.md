@@ -38,3 +38,11 @@ Z rozpakowanego instalatora (archiwum wieloczęściowe) odczytano ponownie katal
 ## Stabilizacja kompilacji Android
 
 CI 47429320661: regresja PASS, build APK FAIL z powodu próby instalacji niedostępnego build-tools;38.0.0rc1. Commit a54823c wymusza przygotowanie platform-tools, android-36 i stabilnego build-tools;36.0.0 z SDK managera runnera, kontrolę AIDL, zipalign i apksigner oraz wyłączenie automatycznych aktualizacji SDK w Buildozer 1.6.0 na czas CI. W przebiegu 47442777828 etap przygotowania SDK i regresja zakończyły się PASS; kompilacja APK nadal trwała przy zapisie tego raportu.
+
+## Odzysk pełnego zestawu CAB — 05.12.2026
+
+Odzyskano brakujące data2.cab z woluminów z01–z05 archiwum instalatora. Odczyt nagłówków lokalnych ZIP, kontrola strumienia DEFLATE, rozmiar i CRC32: 3/3 PASS. Zestaw lokalny: data1.cab 9 238 156 B, CRC 64dcc42c; data1.hdr 2 959 631 B, CRC b6eca7e9; data2.cab 988 464 318 B, CRC 3785da89. Obliczono SHA-256 wszystkich trzech plików. Nie uruchomiono instalatora ani nie opublikowano plików. Nadal brak działającego unshield i dostępu do pakietu binarnego w środowisku.
+
+Nowy moduł `tools/clio_clip_inventory.py`: lokalna kontrola sygnatur, rozmiarów i SHA-256 zestawu CAB; inwentaryzacja XML/INI po niezależnej ekstrakcji, rozdzielenie jawnego znacznika X65 w XML od wskazówki nazwy, deduplikacja, odrzucanie DTD i symlinków. Brak automatycznego mapowania do ECU; nie wyprowadza kodów DTC z nazwy. Polecenia lokalne: `python -m tools.clio_clip_inventory cab /lokalny/katalog/cab` oraz po niezależnej ekstrakcji `python -m tools.clio_clip_inventory extracted /lokalny/katalog/definicji`. Testy syntetyczne. Plików wynikowych i surowych nie umieszczać w publicznym repozytorium. Kwalifikacja na właściwych rozpakowanych XML CLIP nadal wymagana.
+
+CI 47442777828 zakończyło się SUCCESS po poprawce SDK. Testy statyczne 47443658880 i 47443651085 dla 0ba19f6b również SUCCESS.
