@@ -1,0 +1,64 @@
+name: MAT OBD2 Android 16 runtime lab
+on:
+  workflow_dispatch:
+  push:
+    branches: ['lab/virtual-ecu']
+    paths:
+      - 'main.py'
+      - 'tools/virtual_session.py'
+      - 'tools/virtual_ecu/elm_sim.py'
+      - 'ci/android_runtime/**'
+      - '.github/workflows/android-runtime.yml'
+permissions:
+  contents: read
+concurrency:
+  group: mat-android-runtime-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Host regression
+        run: python -m unittest discover -s tests -v
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y git zip unzip autoconf automake libtool libltdl-dev libffi-dev libssl-dev libsqlite3-dev libbz2-dev liblzma-dev pkg-config zlib1g-dev libncurses-dev cmake gettext
+          python -m pip install 'buildozer==1.6.0' 'Cython==0.29.37' setuptools wheel
+      - name: Enable KVM
+        run: |
+          test -e /dev/kvm
+          sudo chmod 666 /dev/kvm
+      - name: Install API 36 x86_64 system image
+        run: |
+          sdkmanager 'platform-tools' 'emulator' 'system-images;android-36;google_apis;x86_64'
+      - name: Stage CI-only runtime probe and ABI
+        run: |
+          cp ci/android_runtime/probe.py mat_runtime_probe.py
+          sed -i 's/^android.archs = arm64-v8a$/android.archs = x86_64/' buildozer.spec
+          grep -qx 'android.archs = x86_64' buildozer.spec
+          sed -i 's/^source.exclude_dirs = /source.exclude_dirs = ci,/' buildozer.spec
+      - name: Build x86_64 runtime-only APK
+        run: buildozer -v android debug
+      - name: Boot Android and exercise five Kivy scenarios
+        run: |
+          shopt -s nullglob
+          apks=(bin/*.apk)
+          test "${#apks[@]}" -eq 1
+          bash ci/android_runtime/run.sh "${apks[0]}"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: MAT-android16-runtime-report
+          path: runtime-report/
+          if-no-files-found: warn
+          retention-days: 7

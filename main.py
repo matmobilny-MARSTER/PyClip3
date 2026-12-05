@@ -71,6 +71,13 @@ class MatObdApp(App):
         root.add_widget(scroll)
         return root
 
+    def on_start(self):
+        # The runtime probe is staged only by the isolated emulator CI build.
+        import importlib.util
+        if importlib.util.find_spec("mat_runtime_probe") is not None:
+            from mat_runtime_probe import start
+            start(self)
+
     def open_virtual(self, *_):
         panel = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(6))
         popup = Popup(title="Wirtualne ECU • dane fikcyjne", content=panel, size_hint=(0.95, 0.65))

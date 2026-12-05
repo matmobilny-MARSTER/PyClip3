@@ -4,8 +4,11 @@ on:
   push:
     paths:
       - 'main.py'
+      - 'tests/**'
       - 'buildozer.spec'
       - 'tools/**'
+      - '!tools/virtual_ecu/test_*.py'
+      - '!tools/virtual_ecu/README.md'
       - 'profiles/**'
       - 'demo/**'
       - '.github/workflows/android-preview.yml'
