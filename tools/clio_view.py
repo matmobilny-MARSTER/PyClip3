@@ -8,7 +8,7 @@ MODULE_NAMES = dict(engine="Silnik", uch="UCH – elektronika nadwozia",
 SCAN_NAMES = dict(complete="Odczyt kompletny", partial="Odczyt częściowy",
                   no_response="Brak odpowiedzi", unsupported="Nieobsługiwany")
 FAULT_NAMES = dict(present="Obecny", stored="Zapisany", pending="Oczekujący", unknown="Nieznany")
-PARAM_NAMES = dict(engine_speed="Obroty silnika", coolant_temperature="Temperatura cieczy",
+PARAM_NAMES = dict(engine_speed="Obroty silnika", vehicle_speed="Prędkość pojazdu", coolant_temperature="Temperatura cieczy",
                    intake_air_temperature="Temperatura dolotu", manifold_pressure="Ciśnienie MAP",
                    battery_voltage="Napięcie zasilania", fuel_trim_short="Korekta krótkoterminowa",
                    fuel_trim_long="Korekta długoterminowa", throttle_position="Położenie przepustnicy",
