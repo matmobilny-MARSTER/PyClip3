@@ -3,6 +3,7 @@ import argparse
 import socketserver
 import time
 from dataclasses import dataclass
+from replay import READ_COMMANDS, Replay
 
 # Entirely fictional fixtures; not extracted Renault specifications.
 @dataclass(frozen=True)
@@ -18,9 +19,10 @@ PROFILES = {
     "fault": Profile(800, 0, 95, "43 01 30 00 00"),
 }
 class ElmSession:
-    def __init__(self, scenario="idle"):
+    def __init__(self, scenario="idle", replay=None):
         self.profile = PROFILES.get(scenario, PROFILES["idle"])
         self.scenario = scenario
+        self.replay = replay.cursor() if replay is not None else None
         self.reset()
 
     def reset(self):
@@ -70,7 +72,11 @@ class ElmSession:
                 "010D": f"41 0D {p.speed:02X}",
                 "03": p.dtc,
             }
-            if self.scenario == "no-data" and cmd in data:
+            if self.replay is not None and cmd in READ_COMMANDS:
+                answer = "NO DATA" if self.headers else self.replay.next(cmd)
+                if not self.spaces and answer not in ("NO DATA", "BUS ERROR"):
+                    answer = answer.replace(" ", "")
+            elif self.scenario == "no-data" and cmd in data:
                 answer = "NO DATA"
             elif self.scenario == "bus-error" and cmd in data:
                 answer = "BUS ERROR"
@@ -87,12 +93,11 @@ class ElmSession:
         return ((cmd + sep if echo else "") + answer + sep + ">").encode("ascii")
 
 # Transport faults apply only to the explicitly simulated read requests.
-READ_COMMANDS = frozenset({"0100", "0105", "010C", "010D", "03"})
 WIRE_FAULTS = ("none", "delay", "fragment", "truncate", "disconnect", "malformed", "oversize")
 
 class Handler(socketserver.BaseRequestHandler):
     def handle(self):
-        session = ElmSession(self.server.scenario)
+        session = ElmSession(self.server.scenario, self.server.replay)
         self.request.settimeout(15)
         buf = bytearray()
         try:
@@ -134,7 +139,7 @@ class Handler(socketserver.BaseRequestHandler):
 class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
-    def __init__(self, port=0, scenario="idle", wire_fault="none", delay_seconds=0.25):
+    def __init__(self, port=0, scenario="idle", wire_fault="none", delay_seconds=0.25, replay=None):
         if scenario not in (*PROFILES, "no-data", "bus-error"):
             raise ValueError("unknown scenario")
         if wire_fault not in WIRE_FAULTS:
@@ -142,6 +147,7 @@ class Server(socketserver.ThreadingTCPServer):
         if not 0 <= delay_seconds <= 5:
             raise ValueError("delay out of range")
         self.scenario = scenario
+        self.replay = replay
         self.wire_fault = wire_fault
         self.delay_seconds = delay_seconds
         super().__init__(("127.0.0.1", port), Handler)
@@ -152,7 +158,9 @@ if __name__ == "__main__":
     parser.add_argument("--scenario", choices=[*PROFILES, "no-data", "bus-error"], default="idle")
     parser.add_argument("--wire-fault", choices=WIRE_FAULTS, default="none")
     parser.add_argument("--delay-seconds", type=float, default=0.25)
+    parser.add_argument("--replay", help="local normalized read-only fixture JSON")
     args = parser.parse_args()
-    with Server(args.port, args.scenario, args.wire_fault, args.delay_seconds) as server:
+    replay = Replay.load(args.replay) if args.replay else None
+    with Server(args.port, args.scenario, args.wire_fault, args.delay_seconds, replay) as server:
         print(f"Virtual ECU on {server.server_address}", flush=True)
         server.serve_forever()
