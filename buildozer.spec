@@ -6,7 +6,7 @@ source.dir = .
 source.include_exts = py,json
 source.exclude_patterns = tools/virtual_session.py
 source.exclude_dirs = tools/virtual_ecu,tests,smoke,docs,bin,.git,.github,.buildozer,__pycache__
-version = 0.1.8
+version = 0.1.9
 requirements = python3,kivy==2.3.1,pyjnius,chardet==5.2.0
 orientation = portrait
 fullscreen = 0

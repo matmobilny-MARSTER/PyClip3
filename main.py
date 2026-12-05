@@ -18,6 +18,7 @@ from tools.clio_db_catalog import catalog_text
 from tools.clio_catalog_link import decode_catalog, link_text
 from tools.clio_simulator_view import open_simulator
 from tools.clio_dtc_view import open_dtc_index
+from tools.clio_clip_view import open_clip_faults
 
 class MatObdApp(App):
     title = "MAT OBD2"
@@ -72,12 +73,14 @@ class MatObdApp(App):
         dtc.bind(on_release=self.open_dtc)
         dbbar.add_widget(dtc)
         root.add_widget(dbbar)
-        for names in (("Sterowniki", "Parametry", "Usterki"), ("UCH", "Historia", "ELM327")):
+        for names in (("Sterowniki", "Parametry", "Usterki"), ("UCH", "Historia", "ELM327"), ("CLIP DF",)):
             bar = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(4))
             for name in names:
                 button = Button(text=name)
                 if name == "ELM327":
                     button.bind(on_release=self.open_elm)
+                elif name == "CLIP DF":
+                    button.bind(on_release=self.open_clip)
                 else:
                     button.bind(on_release=lambda _button, n=name: self.show(n))
                 bar.add_widget(button)
@@ -90,6 +93,12 @@ class MatObdApp(App):
         scroll.add_widget(self.body)
         root.add_widget(scroll)
         return root
+
+    def open_clip(self, *_):
+        synthetic = bool(self.current_session and (
+            self.current_session.get("synthetic") is True or
+            self.current_session.get("fault_inventory", {}).get("vehicle_id") == "DEMO-SYNTHETIC"))
+        open_clip_faults(self.current_report, synthetic)
 
     def open_dtc(self, *_):
         synthetic = bool(self.current_session and (
