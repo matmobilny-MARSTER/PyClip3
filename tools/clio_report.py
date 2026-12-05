@@ -6,7 +6,7 @@ import statistics
 from collections import defaultdict
 
 UNITS = {
-    "engine_speed": "rpm", "coolant_temperature": "°C",
+    "engine_speed": "rpm", "vehicle_speed": "km/h", "coolant_temperature": "°C",
     "intake_air_temperature": "°C", "manifold_pressure": "kPa",
     "battery_voltage": "V", "fuel_trim_short": "%",
     "fuel_trim_long": "%", "throttle_position": "%",

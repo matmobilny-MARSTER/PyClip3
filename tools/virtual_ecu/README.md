@@ -1,4 +1,4 @@
-# MAT OBD2 Virtual ECU Lab v0.5
+# MAT OBD2 Virtual ECU Lab v0.6
 
 Isolated software simulator, not a real Renault ECU or a hardware interface.
 All fixtures are fictional and public-safe; do not commit VINs, proprietary
@@ -87,3 +87,7 @@ requests and invalid responses, checks replay bounds, and prints aggregate
 counts only. It refuses to overwrite an existing file. This is not a
 parser for native PyClip/PyRen/Torque logs; a verified raw-log adapter is
 still required. The output must be manually reviewed before sharing.
+
+## In-process preview integration v0.6
+
+The offline Android preview can create synthetic reports from five virtual ECU scenarios, through the same report/view pipeline as imported JSON. No network or Bluetooth permission is introduced. Host tests qualify report generation and storage rejection, not Android rendering or runtime.

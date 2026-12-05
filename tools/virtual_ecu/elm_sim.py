@@ -3,7 +3,10 @@ import argparse
 import socketserver
 import time
 from dataclasses import dataclass
-from replay import READ_COMMANDS, Replay
+if __package__:
+    from .replay import READ_COMMANDS, Replay
+else:
+    from replay import READ_COMMANDS, Replay
 
 # Entirely fictional fixtures; not extracted Renault specifications.
 @dataclass(frozen=True)

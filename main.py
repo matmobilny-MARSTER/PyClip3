@@ -14,6 +14,7 @@ from tools.clio_view import sections
 from tools.clio_storage import decode_session, save_last, load_last
 from tools.elm_view import describe_capture
 from tools.clio_compare import comparison_text
+from tools.virtual_session import make_virtual_session
 
 class MatObdApp(App):
     title = "MAT OBD2"
@@ -37,6 +38,9 @@ class MatObdApp(App):
         demo = Button(text="Tryb demonstracyjny (symulacja)", size_hint_y=None, height=dp(44))
         demo.bind(on_release=self.load_demo)
         root.add_widget(demo)
+        virtual = Button(text="Wirtualne ECU (offline)", size_hint_y=None, height=dp(44))
+        virtual.bind(on_release=self.open_virtual)
+        root.add_widget(virtual)
         storage = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(4))
         save = Button(text="Zapisz lokalnie")
         save.bind(on_release=self.save_session)
@@ -66,6 +70,24 @@ class MatObdApp(App):
         scroll.add_widget(self.body)
         root.add_widget(scroll)
         return root
+
+    def open_virtual(self, *_):
+        panel = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(6))
+        popup = Popup(title="Wirtualne ECU • dane fikcyjne", content=panel, size_hint=(0.95, 0.65))
+        def select(scenario):
+            popup.dismiss()
+            self.entry.text = json.dumps(make_virtual_session(scenario), ensure_ascii=False)
+            self.load_report()
+        for key, label in (("idle", "Bieg jałowy"), ("driving", "Jazda"),
+                           ("fault", "Kod usterki"), ("no-data", "Brak odpowiedzi"),
+                           ("bus-error", "Błąd magistrali")):
+            button = Button(text=label)
+            button.bind(on_release=lambda _button, scenario=key: select(scenario))
+            panel.add_widget(button)
+        close = Button(text="Zamknij")
+        close.bind(on_release=popup.dismiss)
+        panel.add_widget(close)
+        popup.open()
 
     def open_elm(self, *_):
         panel = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
