@@ -1,0 +1,3 @@
+# Etap 09 – integracja laboratoryjna offline
+Scalono aktualny katalog X65 z etapem 08 oraz istniejącym laboratorium wirtualnego ECU. Testy integracyjne wykorzystują wyłącznie obiekt ElmSession i jego syntetyczne odpowiedzi w pamięci. Parser nadal klasyfikuje HEX jako niezweryfikowane dane, nie tworzy pomiarów fizycznego pojazdu. Nie uruchamia się transportu w testach integracyjnych. Narzędzia laboratorium są wykluczone z APK poprzez source.exclude_dirs. Osobna kwalifikacja laboratoryjna pozostaje w workflow virtual-ecu.
+Wersja podglądu offline: 0.1.6. Kompilacja, testy oraz kontrola zawartości APK wymagają wyniku CI; brak kwalifikacji na fizycznym Androidzie lub ECU. Brak baz producenta i prywatnych danych.
