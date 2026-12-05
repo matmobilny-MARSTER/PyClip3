@@ -1,4 +1,4 @@
-# MAT OBD2 Virtual ECU Lab v0.3
+# MAT OBD2 Virtual ECU Lab v0.4
 
 Isolated software simulator, not a real Renault ECU or a hardware interface.
 All fixtures are fictional and public-safe; do not commit VINs, proprietary
@@ -50,3 +50,22 @@ requests), 100 connect/read/close cycles, 20 truncated-reply recovery
 cycles and 200 isolated reads against two simultaneous synthetic profiles.
 These are bounded regression tests on every CI platform, not a long-duration
 soak or physical ECU qualification. The tests use no vehicle interfaces.
+
+## Normalized replay v0.4
+
+Use `python tools/virtual_ecu/elm_sim.py --replay /local/path/fixture.json`.
+Example of a fictional fixture:
+
+```json
+{"version":1,"samples":[{"command":"010C","response":"41 0C 0C 80"},{"command":"010C","response":"41 0C 25 80"},{"command":"010D","response":"41 0D 00"}]}
+```
+
+Only the five existing synthetic read requests are permitted. Input is
+limited to 256 KiB and 4096 samples; unknown keys, duplicate keys, arbitrary
+text, malformed hex, and invalid service/PID/length are rejected. The format
+is a normalized payload, not a raw ELM, PyRen or Torque log format.
+Samples are replayed in order per PID, not globally in timestamp order.
+Each new TCP connection gets an independent cursor, and exhaustion returns
+NO DATA without falling back to fictional engine readings. AT resets change
+formatting, not the replay position. Never publish raw logs, VINs or
+unlicensed database material; structural validation does not certify anonymity.
