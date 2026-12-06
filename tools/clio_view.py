@@ -37,6 +37,13 @@ def sections(report):
     for s in report["parameters"]["series"]:
         name = PARAM_NAMES.get(s["key"], s["key"])
         params.append(f"{name} • {s['ecu_id']}\nŚrednia {s['mean']:.2f} {s['unit']} | min {s['minimum']:.2f} | max {s['maximum']:.2f}\nLiczba próbek: {s['count']}")
+        input_units = s.get("input_units", [])
+        if input_units and input_units != [s["unit"]]:
+            params[-1] += "\nJednostki źródłowe: " + ", ".join(input_units)
+    rejected = report["parameters"].get("rejected", {})
+    if rejected:
+        params.append("Odrzucone próbki: " + str(sum(rejected.values())) +
+                      "\nNie są uwzględniane w statystykach.")
     if report["uch"] is not None:
         for f in report["uch"]["features"]:
             state = ("Aktywna" if f["value"] else "Nieaktywna") if f["status"] == "observed" else ("Nieobsługiwana" if f["status"] == "unsupported" else "Niezweryfikowana")

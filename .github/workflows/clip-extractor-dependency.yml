@@ -1,0 +1,34 @@
+name: CLIP extractor dependency
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/clip-extractor-dependency.yml'
+permissions:
+  contents: read
+jobs:
+  packages:
+    runs-on: ubuntu-24.04
+    container: debian:13
+    timeout-minutes: 8
+    steps:
+      - name: Fetch verified Debian dependency packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          apt-get update
+          mkdir -p packages
+          cd packages
+          apt-get download unshield libunshield0
+          sha256sum *.deb > SHA256SUMS
+          for pkg in *.deb; do dpkg-deb --info "$pkg"; done
+          mkdir -p root
+          for pkg in *.deb; do dpkg-deb -x "$pkg" root; done
+          LD_LIBRARY_PATH="$PWD/root/usr/lib/x86_64-linux-gnu" root/usr/bin/unshield -V
+          rm -rf root
+      - uses: actions/upload-artifact@v4
+        with:
+          name: unshield-debian13-amd64
+          path: packages/
+          retention-days: 1
+          if-no-files-found: error
