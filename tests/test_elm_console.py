@@ -1,6 +1,6 @@
 import unittest
 from tools.elm_console import LiveConsole, normalize, decode, CATALOG
-from tools.definition_catalog import import_ddt, suggestions
+from tools.definition_catalog import import_ddt, suggestions, DefinitionLibrary
 
 class FixtureTransport:
     def __init__(self):
@@ -74,6 +74,45 @@ class ConsoleTests(unittest.TestCase):
         for raw in (b"<CLIP/>", b"<!DOCTYPE x><x/>", b"<ECU>", b"<ECU><Requests/></ECU>"):
             with self.subTest(raw=raw), self.assertRaises(ValueError):
                 import_ddt(raw)
+
+class DefinitionLibraryTests(unittest.TestCase):
+    def setUp(self):
+        self.lib = DefinitionLibrary()
+        self.a = b'<ECU><Requests><Request Name="Engine speed"/></Requests></ECU>'
+        self.b = b'<ECU><Requests><Request Name="Wheel speed"/></Requests></ECU>'
+
+    def test_multiple_profiles(self):
+        self.assertTrue(self.lib.add(self.a))
+        self.assertTrue(self.lib.add(self.b))
+        self.assertEqual(self.lib.count, 2)
+        matches = self.lib.search("speed")
+        self.assertEqual({name for name, _ in matches}, {"Engine speed", "Wheel speed"})
+        self.assertEqual(len({digest for _, digest in matches}), 2)
+
+    def test_deduplicate(self):
+        self.assertTrue(self.lib.add(self.a))
+        self.assertFalse(self.lib.add(self.a))
+        self.assertEqual(self.lib.count, 1)
+
+    def test_profile_limit(self):
+        self.lib.max_profiles = 1
+        self.lib.add(self.a)
+        with self.assertRaises(ValueError):
+            self.lib.add(self.b)
+        self.assertEqual(self.lib.count, 1)
+
+    def test_name_limit(self):
+        self.lib.max_names = 1
+        self.lib.add(self.a)
+        with self.assertRaises(ValueError):
+            self.lib.add(self.b)
+        self.assertEqual(self.lib.count, 1)
+
+    def test_filter_and_limit(self):
+        self.lib.add(self.a)
+        self.lib.add(self.b)
+        self.assertEqual(len(self.lib.search("speed", limit=1)), 1)
+        self.assertEqual(self.lib.search("unknown"), [])
 
 if __name__ == "__main__":
     unittest.main()
