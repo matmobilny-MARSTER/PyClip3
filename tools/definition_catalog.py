@@ -1,6 +1,5 @@
 """Local definition discovery; metadata is never executed as ECU commands."""
 import hashlib
-import re
 import xml.etree.ElementTree as ET
 
 MAX_BYTES = 4 * 1024 * 1024
@@ -41,3 +40,37 @@ def import_ddt(raw):
 def suggestions(catalog, query):
     needle = query.strip().casefold()
     return [name for name in catalog.get("names", []) if needle in name.casefold()][:100]
+
+class DefinitionLibrary:
+    """Bounded multi-profile catalogue, deduplicated by source hash."""
+    def __init__(self):
+        self.catalogs = {}
+        self.max_profiles = 128
+        self.max_names = 50000
+
+    def add(self, raw):
+        catalog = import_ddt(raw)
+        digest = catalog["sha256"]
+        if digest in self.catalogs:
+            return False
+        if len(self.catalogs) >= self.max_profiles:
+            raise ValueError("Osiągnięto limit definicji")
+        if sum(len(c["names"]) for c in self.catalogs.values()) + len(catalog["names"]) > self.max_names:
+            raise ValueError("Osiągnięto limit nazw")
+        self.catalogs[digest] = catalog
+        return True
+
+    def search(self, query="", limit=100):
+        needle = query.strip().casefold()
+        result = []
+        for digest, catalog in self.catalogs.items():
+            for name in catalog["names"]:
+                if needle in name.casefold():
+                    result.append((name, digest))
+                    if len(result) >= limit:
+                        return result
+        return result
+
+    @property
+    def count(self):
+        return sum(len(c["names"]) for c in self.catalogs.values())
