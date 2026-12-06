@@ -1,4 +1,4 @@
-name: MAT OBD2 offline APK
+name: MAT OBD2 live APK
 on:
   workflow_dispatch:
   push:
@@ -8,6 +8,8 @@ on:
       - 'tools/**'
       - 'profiles/**'
       - 'demo/**'
+      - 'android_src/**'
+      - 'tests/**'
       - '.github/workflows/android-preview.yml'
 permissions:
   contents: read
@@ -40,9 +42,24 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y git zip unzip autoconf automake libtool libltdl-dev libffi-dev libssl-dev libsqlite3-dev libbz2-dev liblzma-dev pkg-config zlib1g-dev libncurses-dev cmake gettext
           python -m pip install 'buildozer==1.6.0' 'Cython==0.29.37' setuptools wheel
+      - name: Prepare stable Android SDK
+        run: |
+          set -euo pipefail
+          sdk="$HOME/.buildozer/android/platform/android-sdk"
+          source_sdk="${ANDROID_HOME:?Missing runner Android SDK}"
+          manager="$source_sdk/cmdline-tools/latest/bin/sdkmanager"
+          test -x "$manager"
+          mkdir -p "$sdk"
+          cp -a "$source_sdk/cmdline-tools/latest" "$sdk/tools"
+          mkdir -p "$sdk/licenses"
+          if [ -d "$source_sdk/licenses" ]; then cp -a "$source_sdk/licenses/." "$sdk/licenses/"; fi
+          "$sdk/tools/bin/sdkmanager" --sdk_root="$sdk" "platform-tools" "platforms;android-36" "build-tools;36.0.0"
+          test -x "$sdk/build-tools/36.0.0/aidl"
+          test -x "$sdk/build-tools/36.0.0/zipalign"
+          test -f "$sdk/platforms/android-36/android.jar"
       - name: Run regression tests
         run: python3 -m unittest discover -s tests -v
-      - name: Build MAT OBD2 offline preview
+      - name: Build MAT OBD2 live preview
         run: |
           set -o pipefail
           for attempt in 1 2 3; do
@@ -69,17 +86,17 @@ jobs:
           test -n "$tool"
           "$tool" -c -P 16 -v 4 "${apks[0]}"
           "$(dirname "$tool")/apksigner" verify --verbose "${apks[0]}"
-      - name: Stage qualified offline APK
+      - name: Stage qualified live APK
         run: |
           mkdir -p dist
           version=$(sed -n 's/^version = //p' buildozer.spec)
           test -n "$version"
-          cp bin/*.apk "dist/MAT-OBD2-${version}-offline-arm64-debug.apk"
+          cp bin/*.apk "dist/MAT-OBD2-${version}-live-arm64-debug.apk"
           cd dist
           sha256sum *.apk > SHA256SUMS.txt
       - uses: actions/upload-artifact@v4
         with:
-          name: MAT-OBD2-offline-arm64-${{ github.run_id }}
+          name: MAT-OBD2-live-arm64-${{ github.run_id }}
           path: dist/
           if-no-files-found: error
           retention-days: 14
