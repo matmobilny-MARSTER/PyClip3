@@ -63,7 +63,7 @@ class DefinitionLibrary:
     def search(self, query="", limit=100):
         needle = query.strip().casefold()
         result = []
-        for digest, catalog in self.catalogs.items():
+        for digest, catalog in tuple(self.catalogs.items()):
             for name in catalog["names"]:
                 if needle in name.casefold():
                     result.append((name, digest))
