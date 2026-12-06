@@ -15,13 +15,13 @@ from kivy.uix.spinner import Spinner
 from kivy.uix.textinput import TextInput
 
 from tools.elm_console import LiveConsole
-from tools.definition_catalog import import_ddt, suggestions
+from tools.definition_catalog import DefinitionLibrary
 
 class ConsoleView:
     def __init__(self):
         self.console = LiveConsole()
         self.bridge = None
-        self.catalog = {}
+        self.library = DefinitionLibrary()
         self.busy = False
         self.closed = False
         self.file_callback = None
@@ -237,11 +237,10 @@ class ConsoleView:
             button = Button(text=mark + code + "  " + label, size_hint_y=None, height=dp(40))
             button.bind(on_release=lambda _button, c=code: setattr(self.entry, "text", c))
             self.choices.add_widget(button)
-        if self.catalog:
-            for name in suggestions(self.catalog, self.entry.text):
-                self.choices.add_widget(Label(text="DDT • " + name + " [do weryfikacji]",
-                                              size_hint_y=None, height=dp(42),
-                                              shorten=True, shorten_from="right"))
+        for name, digest in self.library.search(self.entry.text):
+            self.choices.add_widget(Label(text="DDT • " + name + " [" + digest[:8] + "]",
+                                          size_hint_y=None, height=dp(42),
+                                          shorten=True, shorten_from="right"))
 
     def favorite(self, *_):
         if self.busy:
@@ -278,13 +277,14 @@ class ConsoleView:
                 return
             uri = str(data.getData().toString())
             def import_file(_dt):
-                self.work(lambda: import_ddt(base64.b64decode(
+                self.work(lambda: self.library.add(base64.b64decode(
                     str(self.init_bridge().readDocument(uri)), validate=True)), loaded)
             Clock.schedule_once(import_file, 0)
-        def loaded(catalog):
-            self.catalog = catalog
+        def loaded(added):
             self.refresh()
-            self.set_status("DDT: " + str(len(catalog["names"])) + " nazw • niezweryfikowane dla ECU")
+            prefix = "DDT: dodano profil" if added else "DDT: profil już w katalogu"
+            self.set_status(prefix + " • " + str(len(self.library.catalogs)) + " profili • "
+                            + str(self.library.count) + " nazw; niezweryfikowane dla ECU")
         @run_on_ui_thread
         def launch():
             try:
