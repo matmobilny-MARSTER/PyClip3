@@ -56,3 +56,7 @@ python -m tools.clio_clip_recover /prywatny/katalog/Archiwum_20261204_1553.zip /
 python -m tools.clio_clip_inventory cab /prywatny/katalog/clip-cab
 ````
 Dalsza ekstrakcja InstallShield wymaga osobnego, działającego unshield w prywatnym izolowanym środowisku. Nowe testy wykorzystują własne syntetyczne ZIP-y, nie bazę Renault. W tym przebiegu środowisko wykonawcze nie odpowiadało, dlatego nie potwierdzono ponownej ekstrakcji na rzeczywistym archiwum. Kompilacja 47543628980 oraz kwalifikacja 47543638738 dla b4485335: SUCCESS.
+
+## Poprawka wyboru wpisów CLIP 149
+
+Ponowny odczyt rzeczywistego katalogu centralnego: 621 wpisów, 6 nazw bazowych CAB/HDR. Trzy właściwe wpisy w `CAN_CLIP_149_FULL/`, trzy puste w `Simulation/Simu CLIP V76_EVO.4.0.6/`. Tryb ścisły wybiera wyłącznie dokładne ścieżki właściwego instalatora, nadal odrzuca duplikaty tych ścieżek i niezgodność manifestu. Dodano dwa testy regresji. Wprowadzono osobny workflow pobrania pakietów Debian unshield i libunshield0, bez przesyłania bazy CLIP ani danych samochodu; narzędzie ma działać lokalnie po zweryfikowaniu pakietów. Nie zmieniano prywatnego projektu Oracle ani jego ochrony gałęzi.

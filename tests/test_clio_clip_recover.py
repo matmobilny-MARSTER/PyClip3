@@ -4,6 +4,8 @@ from pathlib import Path
 import zipfile
 import struct
 from tools.clio_clip_recover import recover, CENTRAL, EOCD, NAMES
+from unittest.mock import patch
+import zlib
 
 class RecoverTests(unittest.TestCase):
     def setUp(self):
@@ -91,3 +93,23 @@ class RecoverTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             recover(self.zip,self.dest,strict=False)
         self.assertEqual((self.dest/"keep").read_text(),"keep")
+
+    def test_audited_paths_ignore_simulation_placeholders(self):
+        with zipfile.ZipFile(self.zip,"w",compression=zipfile.ZIP_DEFLATED) as z:
+            for name,data in self.payload.items():
+                z.writestr("CAN_CLIP_149_FULL/"+name,data)
+                z.writestr("CAN_CLIP_149_FULL/Simulation/Simu CLIP V76_EVO.4.0.6/"+name,b"")
+        manifest = {n:(len(data),zlib.crc32(data)) for n,data in self.payload.items()}
+        with patch("tools.clio_clip_recover.EXPECTED",manifest):
+            result = recover(self.zip,self.dest)
+        self.assertTrue(result["audited_manifest_checked"])
+        for name,data in self.payload.items():
+            self.assertEqual((self.dest/name).read_bytes(),data)
+    def test_strict_rejects_duplicate_primary_path(self):
+        with zipfile.ZipFile(self.zip,"w") as z:
+            for name,data in self.payload.items():
+                z.writestr("CAN_CLIP_149_FULL/"+name,data)
+            z.writestr("CAN_CLIP_149_FULL/data1.cab",self.payload["data1.cab"])
+        with self.assertRaises(ValueError):
+            recover(self.zip,self.dest)
+        self.assertFalse(self.dest.exists())

@@ -96,7 +96,7 @@ def locate(final):
         raise ValueError("Central directory boundary mismatch")
     return reader, central, cd_size, count
 
-def members(reader, central, cd_size, count):
+def members(reader, central, cd_size, count, strict=True):
     data = reader.read(central, cd_size)
     found = {}
     p = 0
@@ -112,10 +112,13 @@ def members(reader, central, cd_size, count):
         if p > len(data):
             raise ValueError("Truncated central directory name")
         name = data[start:start+nlen]
-        basename = name.replace(b"\\",b"/").rsplit(b"/",1)[-1].lower()
+        normalized = name.replace(b"\\",b"/")
+        basename = normalized.rsplit(b"/",1)[-1].lower()
         if basename not in tuple(x.encode("ascii") for x in NAMES):
             continue
         key = basename.decode("ascii")
+        if strict and normalized != b"CAN_CLIP_149_FULL/" + key.encode("ascii"):
+            continue
         if key in found:
             raise ValueError("Duplicate CAB member: " + key)
         if (flags & ~0x080e or method not in (0,8) or not 4 <= size <= MAX_MEMBER
@@ -177,7 +180,7 @@ def recover(final, destination, strict=True):
     if destination.exists() or destination.is_symlink():
         raise ValueError("Destination must not exist")
     reader, central, cd_size, count = locate(final)
-    selected = members(reader, central, cd_size, count)
+    selected = members(reader, central, cd_size, count, strict)
     if strict:
         for name, entry in selected.items():
             if (entry[5],entry[3]) != EXPECTED[name]:
