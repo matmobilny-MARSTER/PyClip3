@@ -63,6 +63,7 @@ def header_index(raw):
         return raw[p:stop].decode("cp1252", errors="replace")
     directory_names = [read_name(struct.unpack_from("<I",raw,base+i*4)[0]) for i in range(dirs)]
     selected = {}
+    unnamed = 0
     for i in range(count):
         p = start+i*RECORD_BYTES
         flags, expanded, compressed, position = struct.unpack_from("<HQQQ",raw,p)
@@ -70,13 +71,18 @@ def header_index(raw):
         volume = struct.unpack_from("<H",raw,p+85)[0]
         if directory >= dirs:
             raise ValueError("Invalid directory index")
+        if name_offset == 0:
+            if not flags & 8:
+                raise ValueError("Unnamed active record")
+            unnamed += 1
+            continue
         name = read_name(name_offset)
         if directory_names[directory] == "" and name in TARGETS:
             if name in selected:
                 raise ValueError("Duplicate selected member")
             selected[name] = dict(flags=flags,expanded=expanded,compressed=compressed,
                 position=position,md5=raw[p+26:p+42].hex(),volume=volume)
-    return {"directories":dirs,"records":count,"selected":selected}
+    return {"directories":dirs,"records":count,"unnamed_records":unnamed,"selected":selected}
 
 def decode_member(payload, row):
     expected = row["expanded"]
@@ -147,6 +153,7 @@ def audit(folder):
         result[name] = {"size":len(payload),"md5_verified":True,"status":status}
     return {"schema_version":1,"kind":"clip149_x65_topology_audit",
             "header_records":index["records"],"header_directories":index["directories"],
+            "unnamed_records":index["unnamed_records"],
             "files":result,"topology":summary,"read_only":True}
 
 def main():

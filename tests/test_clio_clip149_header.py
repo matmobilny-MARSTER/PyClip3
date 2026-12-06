@@ -41,3 +41,25 @@ class HeaderTests(unittest.TestCase):
         struct.pack_into("<9I",raw,32,48,0,100,100,1,0,0,2,4)
         with self.assertRaises(ValueError):
             header_index(raw)
+
+    def test_unnamed_records_are_not_active_definitions(self):
+        desc, base = 20, 68
+        start = base + 4
+        strings = start + 2 * 87
+        name = b"TCOM_067.Xml\0"
+        raw = bytearray(strings + 1 + len(name))
+        struct.pack_into("<5I",raw,0,0x28635349,0x02000640,0,desc,48)
+        length = len(raw)-base
+        struct.pack_into("<9I",raw,desc+12,48,0,length,length,1,0,0,2,4)
+        struct.pack_into("<I",raw,base,strings-base)
+        struct.pack_into("<H",raw,start,8)
+        second = start + 87
+        struct.pack_into("<H",raw,second,4)
+        struct.pack_into("<I",raw,second+58,strings+1-base)
+        raw[strings+1:] = name
+        parsed = header_index(raw)
+        self.assertEqual(parsed["unnamed_records"],1)
+        self.assertEqual(set(parsed["selected"]),{"TCOM_067.Xml"})
+        struct.pack_into("<H",raw,start,4)
+        with self.assertRaises(ValueError):
+            header_index(raw)
