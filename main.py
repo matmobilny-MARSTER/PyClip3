@@ -35,15 +35,15 @@ class MatObdApp(App):
                             size_hint_y=None, height=dp(48))
         self.status.bind(size=lambda w, s: setattr(w, "text_size", (s[0], None)))
         root.add_widget(self.status)
-        self.entry = TextInput(hint_text="Wklej JSON sesji diagnostycznej",
-                               multiline=True, size_hint_y=None, height=dp(100))
-        root.add_widget(self.entry)
-        load = Button(text="Analizuj zapisany raport", size_hint_y=None, height=dp(44))
-        load.bind(on_release=self.load_report)
-        root.add_widget(load)
-        demo = Button(text="Tryb demonstracyjny (symulacja)", size_hint_y=None, height=dp(44))
+        self.entry = TextInput(multiline=True)
+        session_bar = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(4))
+        load = Button(text="Importuj raport JSON")
+        load.bind(on_release=self.open_session_import)
+        demo = Button(text="Demo JSON")
         demo.bind(on_release=self.load_demo)
-        root.add_widget(demo)
+        session_bar.add_widget(load)
+        session_bar.add_widget(demo)
+        root.add_widget(session_bar)
         storage = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(4))
         save = Button(text="Zapisz lokalnie")
         save.bind(on_release=self.save_session)
@@ -88,7 +88,31 @@ class MatObdApp(App):
         root.add_widget(scroll)
         return root
 
+    def open_session_import(self, *_):
+        panel = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
+        entry = TextInput(multiline=True, hint_text="Wklej zapis sesji JSON")
+        panel.add_widget(entry)
+        actions = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(4))
+        load = Button(text="Wczytaj")
+        close = Button(text="Zamknij")
+        popup = Popup(title="Import raportu JSON",content=panel,size_hint=(0.96,0.88))
+        def evaluate(*_args):
+            self.entry.text = entry.text
+            popup.dismiss()
+            self.load_report()
+        load.bind(on_release=evaluate)
+        close.bind(on_release=popup.dismiss)
+        actions.add_widget(load)
+        actions.add_widget(close)
+        panel.add_widget(actions)
+        popup.open()
+
     def present_recorded(self, report):
+        # A recorded measurement summary is not the previously imported session.
+        self.current_session = None
+        self.current_report = None
+        self.views = {}
+        self.entry.text = ""
         self.scroll.scroll_y = 1
         self.body.text = report_text(report)
         self.status.text = ("SYMULACJA — brak rzeczywistej sesji" if report["synthetic"]
