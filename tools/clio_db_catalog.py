@@ -140,7 +140,9 @@ def catalog_text():
              "Grupa | definicje / dane / DTC"]
     lines.extend(f"{name}: {count} / {data} / {dtc}" for name, count, data, dtc in AUDIT_GROUPS)
     lines += ["", "CLIP 149: 18 polskich pakietów DocDB; przypisanie X65 niepotwierdzone.",
-              "Dane InstallShield CAB nadal wymagają ekstrakcji.",
+              "CLIP 149: odzyskano TCOM 067; jawna platforma X65.",
+              "Topologia: 11 grup ECU, 44 odwołania, 28 unikalnych dokumentów.",
+              "Treści dokumentów i wyposażenie konkretnego pojazdu niepotwierdzone.",
               "Brak automatycznego wyboru ECU lub wysyłania poleceń.",
               "Źródło: " + AUDIT_SOURCE]
     return "\n".join(lines)
