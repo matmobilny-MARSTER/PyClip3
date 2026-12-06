@@ -138,6 +138,20 @@ public final class ElmBridge {
         } catch (Exception e) { close(); throw e; }
     }
 
+    public String readDocument(String uri) throws IOException {
+        try (InputStream stream = context.getContentResolver().openInputStream(android.net.Uri.parse(uri))) {
+            if (stream == null) throw new IOException("Document unavailable");
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            byte[] buffer = new byte[8192];
+            int n;
+            while ((n = stream.read(buffer)) != -1) {
+                if (bytes.size() + n > 4 * 1024 * 1024) throw new IOException("Definition exceeds 4 MiB");
+                bytes.write(buffer, 0, n);
+            }
+            return android.util.Base64.encodeToString(bytes.toByteArray(), android.util.Base64.NO_WRAP);
+        }
+    }
+
     public synchronized void close() {
         try { if (port != null) port.close(); } catch (Exception ignored) {}
         try { if (connection != null) connection.close(); } catch (Exception ignored) {}
