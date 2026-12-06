@@ -16,6 +16,9 @@ from tools.elm_view import describe_capture
 from tools.clio_compare import comparison_text
 from tools.clio_db_catalog import catalog_text
 from tools.clio_catalog_link import decode_catalog, link_text
+from tools.clio_recorded import torque_report, payload_report, simulated_report, report_text
+from kivy.core.clipboard import Clipboard
+import csv
 
 class MatObdApp(App):
     title = "MAT OBD2"
@@ -60,6 +63,12 @@ class MatObdApp(App):
         importer.bind(on_release=self.import_catalog)
         dbbar.add_widget(importer)
         root.add_widget(dbbar)
+        logbar = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(4))
+        for title, action in (("Import logów", self.open_logs), ("Symulator", self.replay_fixture), ("Kopiuj raport", self.copy_report)):
+            button = Button(text=title)
+            button.bind(on_release=action)
+            logbar.add_widget(button)
+        root.add_widget(logbar)
         for names in (("Sterowniki", "Parametry", "Usterki"), ("UCH", "Historia", "ELM327")):
             bar = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(4))
             for name in names:
@@ -78,6 +87,51 @@ class MatObdApp(App):
         scroll.add_widget(self.body)
         root.add_widget(scroll)
         return root
+
+    def present_recorded(self, report):
+        self.scroll.scroll_y = 1
+        self.body.text = report_text(report)
+        self.status.text = ("SYMULACJA — brak rzeczywistej sesji" if report["synthetic"]
+                            else "Pomiary z zapisanego logu — ECU niepotwierdzone")
+
+    def replay_fixture(self, *_):
+        self.present_recorded(simulated_report())
+
+    def copy_report(self, *_):
+        try:
+            Clipboard.copy(self.body.text)
+        except Exception:
+            self.status.text = "Nie można skopiować raportu"
+            return
+        self.status.text = "Skopiowano widoczny tekst raportu"
+
+    def open_logs(self, *_):
+        panel = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
+        panel.add_widget(Label(text="Wklej zapis CSV Torque lub CSV time_s,payload",
+                               size_hint_y=None, height=dp(44)))
+        entry = TextInput(multiline=True, hint_text="CSV — maks. 2 MiB, bez połączenia z pojazdem")
+        panel.add_widget(entry)
+        message = Label(text="Dane lokalne. GPS nie jest importowany.", size_hint_y=None,height=dp(44))
+        panel.add_widget(message)
+        bar = BoxLayout(size_hint_y=None,height=dp(44),spacing=dp(4))
+        popup = Popup(title="Import zapisanych pomiarów", content=panel,size_hint=(0.96,0.88))
+        def evaluate(parser):
+            try:
+                result = parser(entry.text)
+            except (ValueError,TypeError,OverflowError,UnicodeError,csv.Error):
+                message.text = "Nieobsługiwany lub uszkodzony zapis CSV."
+                return
+            popup.dismiss()
+            self.present_recorded(result)
+        for name, parser in (("Torque CSV",torque_report),("HEX CSV",payload_report)):
+            button = Button(text=name)
+            button.bind(on_release=lambda _button,p=parser:evaluate(p))
+            bar.add_widget(button)
+        close=Button(text="Zamknij")
+        close.bind(on_release=popup.dismiss)
+        bar.add_widget(close)
+        panel.add_widget(bar)
+        popup.open()
 
     def open_catalog(self, *_):
         self.scroll.scroll_y = 1

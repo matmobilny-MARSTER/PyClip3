@@ -10,6 +10,7 @@ from pathlib import Path
 import struct
 import xml.etree.ElementTree as ET
 import zlib
+from tools.clio_clip_link import exact_topology_links
 
 EXPECTED = {
     "data1.cab": (9238156, "b23c32ef40057686c0f2b1653df11da8e1eee2622a27d49b3e9ac133d9a9d0e1"),
@@ -21,6 +22,8 @@ TARGETS = (
     "Tcom_DataInj-K4M_X65-D4D_X76.xml", "configInjK4MX65D4DX76.xml",
     "TCOM_067.Xml",
 )
+UCES_SIZE = 1470483
+UCES_SHA256 = "c6a7045afa1984ceaff9eed0b1602c02e1879711345f10fb00b3a450a221a3ff"
 MAX_MEMBER = 16 * 1024**2
 RECORD_BYTES = 87
 
@@ -37,7 +40,7 @@ def verified_files(folder):
                 raise ValueError("Unexpected audited source hash: " + name)
     return folder
 
-def header_index(raw):
+def header_index(raw, include_uces=False):
     if len(raw) < 20:
         raise ValueError("Short header")
     sig, version, _, desc, desc_size = struct.unpack_from("<5I", raw)
@@ -77,7 +80,8 @@ def header_index(raw):
             unnamed += 1
             continue
         name = read_name(name_offset)
-        if directory_names[directory] == "" and name in TARGETS:
+        if directory_names[directory] == "" and (name in TARGETS or (
+                include_uces and name == "Uces.Xml" and expanded == UCES_SIZE)):
             if name in selected:
                 raise ValueError("Duplicate selected member")
             selected[name] = dict(flags=flags,expanded=expanded,compressed=compressed,
@@ -130,11 +134,12 @@ def topology(payload):
 
 def audit(folder):
     folder = verified_files(folder)
-    index = header_index((folder/"data1.hdr").read_bytes())
-    if set(index["selected"]) != set(TARGETS):
+    index = header_index((folder/"data1.hdr").read_bytes(), include_uces=True)
+    if set(index["selected"]) != set(TARGETS) | {"Uces.Xml"}:
         raise ValueError("Incomplete selected member set")
     result = {}
     summary = None
+    tcom = uces = None
     for name,row in index["selected"].items():
         if row["volume"] not in (1,2) or not 2 <= row["compressed"] <= MAX_MEMBER:
             raise ValueError("Invalid selected member location")
@@ -150,11 +155,16 @@ def audit(folder):
             status = "xml_verified"
         if name == "TCOM_067.Xml":
             summary = topology(payload)
+            tcom = payload
+        if name == "Uces.Xml":
+            if hashlib.sha256(payload).hexdigest() != UCES_SHA256:
+                raise ValueError("Unexpected Uces.Xml variant")
+            uces = payload
         result[name] = {"size":len(payload),"md5_verified":True,"status":status}
     return {"schema_version":1,"kind":"clip149_x65_topology_audit",
             "header_records":index["records"],"header_directories":index["directories"],
             "unnamed_records":index["unnamed_records"],
-            "files":result,"topology":summary,"read_only":True}
+            "files":result,"topology":summary,"catalogue_links":exact_topology_links(tcom, uces),"read_only":True}
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

@@ -25,3 +25,7 @@ Kontroluje segmenty PT_LOAD bibliotek ELF ARM64, również wewnątrz pakietu TAR
 3. Testy importu bazy i uprawnień Bluetooth oraz ograniczenie zbędnych uprawnień.
 4. Kontrola ELF, ZIP i podpisu oraz uruchomienie na Androidzie 16 w trybie 4/16 KB. Testy na symulatorze ELM327 wyłącznie w trybie odczytu.
 5. Wydanie APK dopiero po kwalifikacji. Nie wykonywać zmian konfiguracji samochodu podczas testów.
+
+## Bieżące wydanie
+
+Status gotowości do 1.0: [bramka wydania](docs/RELEASE_1_0_GATE_PL.md). Obecna aplikacja obsługuje raporty i import zapisanych pomiarów offline, nie ma zakwalifikowanego transportu Bluetooth/USB.
