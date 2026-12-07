@@ -57,6 +57,30 @@ jobs:
           test -x "$sdk/build-tools/36.0.0/aidl"
           test -x "$sdk/build-tools/36.0.0/zipalign"
           test -f "$sdk/platforms/android-36/android.jar"
+      - name: Configure scoped USB Serial repository
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.gradle/init.d"
+          cat > "$HOME/.gradle/init.d/mat-usb-repository.gradle" <<'GRADLE'
+          settingsEvaluated { settings ->
+              settings.dependencyResolutionManagement.repositories.maven {
+                  name = 'MatUsbSerialJitPack'
+                  url = uri('https://jitpack.io')
+                  content { includeModule('com.github.mik3y', 'usb-serial-for-android') }
+              }
+          }
+          allprojects {
+              repositories.maven {
+                  name = 'MatUsbSerialJitPack'
+                  url = uri('https://jitpack.io')
+                  content { includeModule('com.github.mik3y', 'usb-serial-for-android') }
+              }
+          }
+          GRADLE
+          curl --fail --silent --show-error --location --retry 3 --connect-timeout 20 --max-time 120 \
+            https://jitpack.io/com/github/mik3y/usb-serial-for-android/3.8.1/usb-serial-for-android-3.8.1.pom \
+            -o "$RUNNER_TEMP/usb-serial-3.8.1.pom"
+          grep -q '<artifactId>usb-serial-for-android</artifactId>' "$RUNNER_TEMP/usb-serial-3.8.1.pom"
       - name: Run regression tests
         run: python3 -m unittest discover -s tests -v
       - name: Build MAT OBD2 live preview
