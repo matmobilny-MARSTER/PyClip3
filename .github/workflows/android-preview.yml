@@ -110,6 +110,22 @@ jobs:
           test -n "$tool"
           "$tool" -c -P 16 -v 4 "${apks[0]}"
           "$(dirname "$tool")/apksigner" verify --verbose "${apks[0]}"
+      - name: Verify live transport classes and Bluetooth permission
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(bin/*.apk)
+          test "${#apks[@]}" -eq 1
+          sdk="$HOME/.buildozer/android/platform/android-sdk"
+          tool=$(find "$sdk/build-tools" -type f -name dexdump | sort -V | tail -1)
+          test -x "$tool"
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          unzip -q "${apks[0]}" 'classes*.dex' -d "$tmp"
+          for dex in "$tmp"/classes*.dex; do "$tool" "$dex" >> "$tmp/dex.txt"; done
+          grep -E "Class descriptor.*Lorg/matdiagnostic/transport/ElmBridge;" "$tmp/dex.txt"
+          grep -E "Class descriptor.*Lcom/hoho/android/usbserial/driver/UsbSerialProber;" "$tmp/dex.txt"
+          "$(dirname "$tool")/aapt" dump permissions "${apks[0]}" | grep 'android.permission.BLUETOOTH_CONNECT'
       - name: Stage qualified live APK
         run: |
           mkdir -p dist

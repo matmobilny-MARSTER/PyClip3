@@ -1,6 +1,8 @@
 """Kivy live console. Android transports are loaded only on Android."""
 from threading import Thread
 import base64
+import traceback
+from kivy.logger import Logger
 
 from kivy.clock import Clock
 from kivy.core.clipboard import Clipboard
@@ -25,6 +27,8 @@ class ConsoleView:
         self.busy = False
         self.closed = False
         self.file_callback = None
+        self.last_error = ""
+        self.read_button = None
 
     def open(self):
         panel = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(4))
@@ -55,23 +59,28 @@ class ConsoleView:
         panel.add_widget(scroll)
         self.output = TextInput(text="Brak odpowiedzi adaptera", readonly=True, multiline=True)
         panel.add_widget(self.output)
-        self.row(panel, (("Odczytaj", self.execute), ("Ulubione", self.favorite),
-                         ("Kopiuj log", self.copy_log)))
+        self.read_button = self.row(panel, (("Odczytaj", self.execute), ("Ulubione", self.favorite),
+                         ("Kopiuj log", self.copy_log)))[0]
+        self.read_button.disabled = True
         self.row(panel, (("Import DDT XML", self.pick_definition),
                          ("Wyczyść", self.clear), ("Zamknij", self.close)))
         self.popup = Popup(title="Konsola ELM327", content=panel,
                            size_hint=(0.99, 0.97), auto_dismiss=False)
         self.refresh()
         self.popup.open()
+        self.reset_devices()
 
     @staticmethod
     def row(parent, items):
         bar = BoxLayout(size_hint_y=None, height=dp(42), spacing=dp(3))
+        buttons = []
         for label, fn in items:
             button = Button(text=label)
             button.bind(on_release=fn)
             bar.add_widget(button)
+            buttons.append(button)
         parent.add_widget(bar)
+        return buttons
 
     def set_status(self, text):
         if not self.closed:
@@ -86,6 +95,23 @@ class ConsoleView:
             self.bridge = autoclass("org.matdiagnostic.transport.ElmBridge")(activity)
         return self.bridge
 
+    def report_error(self, exc):
+        self.last_error = traceback.format_exc()
+        if self.last_error.strip() == 'NoneType: None':
+            self.last_error = str(exc)
+        Logger.error('ELM327: ' + self.last_error)
+        self.output.text = self.last_error
+        self.set_status('Błąd połączenia • szczegóły w logu')
+
+    def prepare_bridge(self):
+        # Resolve application classes on Kivy's original Python thread, not a JNI worker.
+        try:
+            self.init_bridge()
+            return True
+        except Exception as exc:
+            self.report_error(exc)
+            return False
+
     def work(self, fn, done, failed=None):
         if self.busy or self.closed:
             return
@@ -95,7 +121,7 @@ class ConsoleView:
             try:
                 value = fn()
             except Exception as exc:
-                message = str(exc)[:240]
+                message = traceback.format_exc()
                 Clock.schedule_once(lambda dt: complete(None, message), 0)
             else:
                 Clock.schedule_once(lambda dt: complete(value, None), 0)
@@ -106,7 +132,10 @@ class ConsoleView:
             if error is not None:
                 if failed is not None:
                     failed()
-                self.set_status("Błąd: " + error)
+                self.last_error = error
+                Logger.error("ELM327: " + error)
+                self.output.text = error
+                self.set_status("Błąd operacji • szczegóły w logu")
             else:
                 done(value)
         Thread(target=worker, daemon=True).start()
@@ -138,14 +167,22 @@ class ConsoleView:
     def reset_devices(self, *_):
         self.devices.values = ()
         self.devices.text = "Wybierz adapter"
+        is_usb = self.kind.text == "USB"
+        self.baud.height = dp(40) if is_usb else 0
+        self.baud.opacity = 1 if is_usb else 0
+        self.baud.disabled = not is_usb
+        if platform == "android":
+            Clock.schedule_once(self.list_devices, 0)
 
     def list_devices(self, *_):
         if self.busy or self.console.transport is not None:
             return
         kind = self.kind.text
         def start():
-            self.work(lambda: list(self.init_bridge().pairedBluetooth()
-                                  if kind == "Bluetooth" else self.init_bridge().usbDevices()),
+            if not self.prepare_bridge():
+                return
+            self.work(lambda: list(self.bridge.pairedBluetooth()
+                                  if kind == "Bluetooth" else self.bridge.usbDevices()),
                       lambda values: self.show_devices(kind, values))
         if kind == "Bluetooth":
             self.bluetooth_permission(start)
@@ -156,8 +193,8 @@ class ConsoleView:
         if self.kind.text != kind:
             return
         self.devices.values = tuple(str(v) for v in values)
-        self.devices.text = "Wybierz adapter"
-        self.set_status("Wybierz urządzenie" if values else "Brak rozpoznanych adapterów")
+        self.devices.text = self.devices.values[0] if len(self.devices.values) == 1 else "Wybierz adapter"
+        self.set_status("Wybierz urządzenie lub naciśnij Połącz" if values else "Brak sparowanych adapterów • sprawdź ustawienia Androida")
 
     def connect(self, *_):
         if self.busy or self.console.transport is not None:
@@ -170,7 +207,7 @@ class ConsoleView:
         identifier = value.split(" | ", 1)[0]
         baud = int(self.baud.text)
         def operation():
-            bridge = self.init_bridge()
+            bridge = self.bridge
             try:
                 if kind == "Bluetooth":
                     bridge.connectBluetooth(identifier)
@@ -186,16 +223,23 @@ class ConsoleView:
         def ready(identity):
             self.console.transport = self.bridge
             self.kind.disabled = self.devices.disabled = self.baud.disabled = True
+            self.read_button.disabled = False
+            self.last_error = ""
             self.set_status("Adapter odpowiada • ECU niepotwierdzone")
             self.output.text = "Identyfikacja adaptera:\n" + identity
+        def start():
+            if self.prepare_bridge():
+                self.work(operation, ready)
         if kind == "Bluetooth":
-            self.bluetooth_permission(lambda: self.work(operation, ready))
+            self.bluetooth_permission(start)
         else:
-            self.work(operation, ready)
+            start()
 
     def reset_connection(self):
         self.console.transport = None
-        self.kind.disabled = self.devices.disabled = self.baud.disabled = False
+        self.kind.disabled = self.devices.disabled = False
+        self.baud.disabled = self.kind.text != "USB"
+        self.read_button.disabled = True
 
     def disconnect(self, *_):
         if self.busy:
@@ -253,12 +297,13 @@ class ConsoleView:
 
     def copy_log(self, *_):
         if not self.busy:
-            Clipboard.copy(self.console.export())
+            Clipboard.copy(self.last_error + '\n' + self.console.export() if self.last_error else self.output.text + '\n' + self.console.export())
             self.set_status("Skopiowano log")
 
     def clear(self, *_):
         if not self.busy:
             self.console.history.clear()
+            self.last_error = ""
             self.output.text = "Brak odpowiedzi adaptera"
 
     def pick_definition(self, *_):
@@ -277,8 +322,9 @@ class ConsoleView:
                 return
             uri = str(data.getData().toString())
             def import_file(_dt):
-                self.work(lambda: self.library.add(base64.b64decode(
-                    str(self.init_bridge().readDocument(uri)), validate=True)), loaded)
+                if self.prepare_bridge():
+                    self.work(lambda: self.library.add(base64.b64decode(
+                        str(self.bridge.readDocument(uri)), validate=True)), loaded)
             Clock.schedule_once(import_file, 0)
         def loaded(added):
             self.refresh()
