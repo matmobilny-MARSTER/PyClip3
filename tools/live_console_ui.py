@@ -82,7 +82,15 @@ class ConsoleView:
         self.visible = True
         self.pending_action = mode
         connected = self.console.transport is not None
-        panel = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(6))
+        panel = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(6),
+                          size_hint_y=None)
+        viewport = ScrollView(do_scroll_x=False)
+        viewport.add_widget(panel)
+
+        def fit_panel(*_):
+            panel.height = max(viewport.height, panel.minimum_height)
+        panel.bind(minimum_height=fit_panel)
+        viewport.bind(height=fit_panel)
         self.status = Label(text="Adapter połączony" if connected else "Wybierz adapter ELM327",
                             size_hint_y=None, height=dp(50))
         self.status.bind(size=lambda w, s: setattr(w, "text_size", (s[0], s[1])))
@@ -101,8 +109,9 @@ class ConsoleView:
         self.connection_panel.bind(minimum_height=self.connection_panel.setter("height"))
         for widget in (self.kind, self.devices, self.baud):
             self.connection_panel.add_widget(widget)
-        self.row(self.connection_panel, (("Lista urządzeń", self.list_devices),
-                                         ("Połącz", self.connect), ("Rozłącz", self.disconnect)))
+        self.connection_buttons = self.row(self.connection_panel, (("Lista urządzeń", self.list_devices),
+                                                                   ("Połącz", self.connect),
+                                                                   ("Rozłącz", self.disconnect)))
         if mode != "definitions":
             panel.add_widget(self.connection_panel)
         self.entry = TextInput(hint_text="Polecenie / parametr / nazwa z DDT",
@@ -112,10 +121,11 @@ class ConsoleView:
         self.choices.bind(minimum_height=self.choices.setter("height"))
         if mode == "console":
             panel.add_widget(self.entry)
-            scroll = ScrollView(size_hint_y=0.46)
+            scroll = ScrollView(size_hint_y=0.46, size_hint_min_y=dp(85))
             scroll.add_widget(self.choices)
             panel.add_widget(scroll)
-        self.output = TextInput(text="Brak danych z samochodu", readonly=True, multiline=True)
+        self.output = TextInput(text="Brak danych z samochodu", readonly=True, multiline=True,
+                                size_hint_min_y=dp(110))
         panel.add_widget(self.output)
         self.live_select = Spinner(text="Wybierz parametr", values=(),
                                    size_hint_y=None, height=dp(43))
@@ -140,7 +150,7 @@ class ConsoleView:
         if mode in ("full", "faults", "identity", "modules", "live"):
             self.row(panel, (("Zapisz sesję", self.save_current), ("Eksportuj raport", self.choose_export)))
         self.row(panel, (("Wróć", self.close),))
-        self.popup = Popup(title=self.TITLES[mode], content=panel,
+        self.popup = Popup(title=self.TITLES[mode], content=viewport,
                            size_hint=(0.98, 0.96), auto_dismiss=False)
         self.popup.open()
         self.set_connection_controls(connected)
@@ -152,11 +162,20 @@ class ConsoleView:
             self.reset_devices()
 
     def set_connection_controls(self, connected):
-        self.kind.disabled = self.devices.disabled = connected
-        usb = self.kind.text == "USB"
-        self.baud.height = dp(40) if usb and not connected else 0
-        self.baud.opacity = int(usb and not connected)
-        self.baud.disabled = connected or not usb
+        compact = connected and self.mode != "connect"
+        self.connection_panel.spacing = 0 if compact else dp(4)
+        for control, height, show in ((self.kind, 42, not compact),
+                                      (self.devices, 44, not compact),
+                                      (self.baud, 40, not compact and self.kind.text == "USB")):
+            control.height = dp(height) if show else 0
+            control.opacity = int(show)
+            control.disabled = connected or not show
+        buttons = self.connection_buttons
+        bar = buttons[0].parent
+        bar.height = 0 if compact else dp(42)
+        bar.opacity = int(not compact)
+        buttons[0].disabled = buttons[1].disabled = connected
+        buttons[2].disabled = not connected or compact
         if self.read_button is not None:
             self.read_button.disabled = not connected
 
@@ -165,7 +184,8 @@ class ConsoleView:
         bar = BoxLayout(size_hint_y=None, height=dp(42), spacing=dp(3))
         buttons = []
         for label, fn in items:
-            button = Button(text=label)
+            button = Button(text=label, halign="center", valign="middle")
+            button.bind(size=lambda w, s: setattr(w, "text_size", (s[0] - dp(6), s[1])))
             button.bind(on_release=fn)
             bar.add_widget(button)
             buttons.append(button)
