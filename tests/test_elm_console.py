@@ -50,6 +50,45 @@ class ConsoleTests(unittest.TestCase):
     def test_no_data(self):
         self.assertEqual(decode("010C", "NO DATA"), "Status adaptera: NO DATA")
 
+    def test_real_clio_kwp_log(self):
+        self.assertEqual(decode("010C", "010C\rBUS INIT: OK\r41 0C 0B A8\r"), "746 rpm")
+        self.assertEqual(decode("03", "03\r43 00 00 00 00 00 00\r", "5"), "Brak kodów DTC (0)")
+        self.assertEqual(decode("07", "07\r7F 07 11\r", "5"), "Usługa nieobsługiwana (NRC 11)")
+        self.assertIn("0C", decode("0100", "0100\r41 00 BE 3E B8 11\r"))
+
+    def test_legacy_dtc_codes_and_invalid_frames(self):
+        self.assertEqual(decode("03", "43 01 33 C1 23 00 00", "A5"),
+                         "Kody DTC (2): P0133, U0123")
+        self.assertIn("niepotwierdzony", decode("03", "43 00 00", "6"))
+        self.assertIn("Nieprawidłowa", decode("03", "43 01", "5"))
+        self.assertIn("bez dekodowania", decode("03", "43 00 00\r43 01 33", "5"))
+
+    def test_one_click_scan(self):
+        replies = {"0100": "0100\r41 00 BE 3E B8 11\r", "ATDPN": "ATDPN\r5\r",
+                   "03": "03\r43 00 00 00 00 00 00\r", "07": "07\r7F 07 11\r"}
+        calls = []
+        class Transport:
+            def query(self, command):
+                calls.append(command)
+                return replies[command]
+        self.console.transport = Transport()
+        result = self.console.scan_faults()
+        self.assertEqual(calls, ["0100", "ATDPN", "03", "07"])
+        self.assertIn("Zapisane: Brak kodów DTC (0)", result)
+        self.assertIn("Oczekujące: Usługa nieobsługiwana", result)
+        self.assertTrue(self.console.ecu_responds)
+
+    def test_scan_without_ecu(self):
+        calls = []
+        class Transport:
+            def query(self, command):
+                calls.append(command)
+                return "NO DATA"
+        self.console.transport = Transport()
+        self.assertIn("Brak potwierdzenia", self.console.scan_faults())
+        self.assertEqual(calls, ["0100"])
+        self.assertFalse(self.console.ecu_responds)
+
     def test_suggestions(self):
         self.assertEqual(self.console.suggestions("obroty")[0][0], "010C")
         self.assertEqual(self.console.suggestions("01 0C")[0][0], "010C")
