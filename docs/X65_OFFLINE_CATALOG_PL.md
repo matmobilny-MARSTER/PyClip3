@@ -38,3 +38,37 @@ Z rozpakowanego instalatora (archiwum wieloczęściowe) odczytano ponownie katal
 ## Stabilizacja kompilacji Android
 
 CI 47429320661: regresja PASS, build APK FAIL z powodu próby instalacji niedostępnego build-tools;38.0.0rc1. Commit a54823c wymusza przygotowanie platform-tools, android-36 i stabilnego build-tools;36.0.0 z SDK managera runnera, kontrolę AIDL, zipalign i apksigner oraz wyłączenie automatycznych aktualizacji SDK w Buildozer 1.6.0 na czas CI. W przebiegu 47442777828 etap przygotowania SDK i regresja zakończyły się PASS; kompilacja APK nadal trwała przy zapisie tego raportu.
+
+## Odzysk pełnego zestawu CAB — 05.12.2026
+
+Odzyskano brakujące data2.cab z woluminów z01–z05 archiwum instalatora. Odczyt nagłówków lokalnych ZIP, kontrola strumienia DEFLATE, rozmiar i CRC32: 3/3 PASS. Zestaw lokalny: data1.cab 9 238 156 B, CRC 64dcc42c; data1.hdr 2 959 631 B, CRC b6eca7e9; data2.cab 988 464 318 B, CRC 3785da89. Obliczono SHA-256 wszystkich trzech plików. Nie uruchomiono instalatora ani nie opublikowano plików. Nadal brak działającego unshield i dostępu do pakietu binarnego w środowisku.
+
+Nowy moduł `tools/clio_clip_inventory.py`: lokalna kontrola sygnatur, rozmiarów i SHA-256 zestawu CAB; inwentaryzacja XML/INI po niezależnej ekstrakcji, rozdzielenie jawnego znacznika X65 w XML od wskazówki nazwy, deduplikacja, odrzucanie DTD i symlinków. Brak automatycznego mapowania do ECU; nie wyprowadza kodów DTC z nazwy. Polecenia lokalne: `python -m tools.clio_clip_inventory cab /lokalny/katalog/cab` oraz po niezależnej ekstrakcji `python -m tools.clio_clip_inventory extracted /lokalny/katalog/definicji`. Testy syntetyczne. Plików wynikowych i surowych nie umieszczać w publicznym repozytorium. Kwalifikacja na właściwych rozpakowanych XML CLIP nadal wymagana.
+
+CI 47442777828 zakończyło się SUCCESS po poprawce SDK. Testy statyczne 47443658880 i 47443651085 dla 0ba19f6b również SUCCESS.
+
+## Powtarzalny odzysk CAB z archiwum wieloczęściowego
+
+Moduł `tools/clio_clip_recover.py` pozwala powtórzyć wcześniejszy odzysk lokalnie, bez zależności od tymczasowych plików. Wymaga końcowego pliku ZIP oraz nazwanych oryginalnie woluminów .z01, .z02 itd. Odczytuje centralny katalog i nagłówki lokalne, obsługuje podział danych pomiędzy woluminami, strumieniowo weryfikuje długość, CRC32 i SHA-256. CLI wymaga zgodności rozmiarów i CRC32 trzech wybranych wpisów z poprzednim audytem. Inne wpisy nie są rozpakowywane. Nie obsługuje ZIP64 ani szyfrowania. Wymaga nowego katalogu docelowego, nie uruchamia instalatora. Dane wejściowe i wyjściowe należy przechowywać prywatnie, poza checkoutem repozytorium.
+
+```
+python -m tools.clio_clip_recover /prywatny/katalog/Archiwum_20261204_1553.zip /prywatny/katalog/clip-cab
+python -m tools.clio_clip_inventory cab /prywatny/katalog/clip-cab
+````
+Dalsza ekstrakcja InstallShield wymaga osobnego, działającego unshield w prywatnym izolowanym środowisku. Nowe testy wykorzystują własne syntetyczne ZIP-y, nie bazę Renault. W tym przebiegu środowisko wykonawcze nie odpowiadało, dlatego nie potwierdzono ponownej ekstrakcji na rzeczywistym archiwum. Kompilacja 47543628980 oraz kwalifikacja 47543638738 dla b4485335: SUCCESS.
+
+## Poprawka wyboru wpisów CLIP 149
+
+Ponowny odczyt rzeczywistego katalogu centralnego: 621 wpisów, 6 nazw bazowych CAB/HDR. Trzy właściwe wpisy w `CAN_CLIP_149_FULL/`, trzy puste w `Simulation/Simu CLIP V76_EVO.4.0.6/`. Tryb ścisły wybiera wyłącznie dokładne ścieżki właściwego instalatora, nadal odrzuca duplikaty tych ścieżek i niezgodność manifestu. Dodano dwa testy regresji. Wprowadzono osobny workflow pobrania pakietów Debian unshield i libunshield0, bez przesyłania bazy CLIP ani danych samochodu; narzędzie ma działać lokalnie po zweryfikowaniu pakietów. Nie zmieniano prywatnego projektu Oracle ani jego ochrony gałęzi.
+
+## Odzysk właściwego CLIP 149 — 06.12.2026
+
+Pakiety Debian unshield/libunshield0 pobrano w izolowanym CI 47622016003, zweryfikowano SHA-256, rozpakowano bez instalacji systemowej. Unshield 1.5.1 uruchamia się, ale przy rzeczywistym data1.hdr zwraca SIGABRT po wykryciu wersji 16, 57 katalogów i 20821 rekordów. Próby wymuszenia wersji nie pomogły. Nie wyłączano kontroli bezpieczeństwa narzędzia. Niezależny odczyt Python ograniczony do tego formatu: 20821/20821 rekordów z poprawnym indeksem katalogu; 20439 nazwanych i 382 nienazwane rekordy techniczne z flagą 0x8 (same rekordy, nie pliki). Wszystkie niezerowe przesunięcia nazw mieszczą się w tablicy ciągów. Parser nie interpretuje nienazwanych rekordów jako plików. Z pięciu właściwych wpisów X65 odczytano strumienie DEFLATE; długość i MD5 5/5 PASS. TCOM_067.Xml ma jawne TCOM=67, vehTypeCode=X65, dotyczy Clio II faz 2/3/4; 11 EcuKind, 44 EcuRef, 28 unikalnych odwołań doc. Żadne z tych 28 odwołań nie ma dokładnego odpowiednika nazwy bez rozszerzenia w indeksie CAB. Nie oznacza to braku dokumentacji w pakietach zagnieżdżonych. Dwa pozostałe XML sprawdzono składniowo, dwa INI wyłącznie bajtowo; konfiguracja UCH nie jest importowana do aplikacji. Brak przypisania dokumentów DDT/CLIP do fizycznego ECU.
+
+Nowy moduł `tools/clio_clip149_header.py` odtwarza ograniczony odczyt tego zestawu CAB (ścisłe SHA-256 trzech źródeł, granice tablic, pięć nazw, weryfikacja MD5, brak eksportu surowych danych). CLI: `python -m tools.clio_clip149_header /prywatny/katalog/clip-cab`. Testy kodu repozytorium i walidacja całej procedury są odrębne od lokalnego eksperymentu. Referencja formatu: https://github.com/twogood/unshield (MIT). Żadna baza, logi ani konfiguracje nie zostały opublikowane.
+
+## Kolejna kwalifikacja — przygotowanie wydania 1.0, 06.12.2026
+
+Ponownie odzyskano wszystkie trzy CAB (SHA-256 zgodne z audytem). Z 6915 nazwanych wpisów XML, 6912 posiada bezpośrednio dostępne skompresowane dane, 6912/6912 długość i MD5 PASS; 3 nie mają dostępnego przesunięcia. Wśród 414 wpisów DocDB ZIP żaden nie posiada bezpośredniego przesunięcia danych w tym nagłówku. Odczytano dwie wersje Uces.Xml: 1482 oraz 152 rekordy; tylko pierwsza ma odpowiedniki nazw wszystkich 44 referencji topologii TCOM 067. Dokładne porównanie par nazwa/dokument (obcięcie zewnętrznych spacji) daje 43/44 jednoznacznych dopasowań, 1 niejednoznaczne, 0 brakujących; 43 różne pary; 27 niepustych unikatowych identyfikatorów dokumentacji, wszystkie występują w jednoznacznych powiązaniach; 13 referencji bez dokumentu. Poprzednią liczbę 28 korygujemy do 27 po ponownym odczycie źródła. Treści opisów, odpowiedzi ECU i wyposażenie fizyczne pozostają niepotwierdzone. Nie publikujemy źródłowych rekordów.
+
+Dodano dokładne łączenie topologii i indeksu Uces, import zapisanych plików Torque CSV (ściśle rozpoznane angielskie nagłówki, bez danych GPS) oraz tabeli time_s,payload z wcześniej wydzielonymi odpowiedziami standardowymi SAE J1979. Odtwarzanie fikcyjnego zestawu używa tej samej ścieżki dekodowania, nie jest emulatorem protokołu sprzętowego. Brak transmisji, automatycznych ustawień lub komend zapisu. Formuły porównano z https://obd-data.com/pids/ i https://help.emtronaustralia.com.au/emtune/Newtopic2.html; nagłówki Torque z https://torque-bhp.com/community/main-forum/not-all-tracks-available-in-map-view/. Import lokalnych plików przez CLI albo wklejenie CSV w aplikacji, kopiowanie tekstowego podsumowania. Testy są syntetyczne, bez uruchomienia na telefonie.

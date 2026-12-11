@@ -6,6 +6,7 @@ import xml.etree.ElementTree as ET
 from tools.clio_catalog_link import decode_catalog, link_text
 from tools.clio_clip_bundle import import_bundle, candidate_faults
 from tools.clio_db_catalog import catalog_text
+from tools.clio_live_identity import recorded_modules_text
 from tools.clio_dtc_import import decode_index, index_text
 from tools.clio_storage import decode_session, write_atomic
 
@@ -105,7 +106,8 @@ class DefinitionLibrary:
         return self.add(raw)
 
     def describe(self, report=None, synthetic=False):
-        result = [catalog_text(), f"Profile XML w urządzeniu: {len(self.catalogs)} • nazw: {self.count}"]
+        result = [catalog_text(), recorded_modules_text(),
+                  f"Profile XML w urządzeniu: {len(self.catalogs)} • nazw: {self.count}"]
         if self.x65 is not None:
             result.append(link_text(report, self.x65, synthetic))
         if self.ddt_codes is not None:

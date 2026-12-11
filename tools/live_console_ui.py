@@ -21,6 +21,7 @@ from kivy.uix.spinner import Spinner
 from kivy.uix.textinput import TextInput
 
 from tools.clio_storage import write_atomic
+from tools.clio_live_identity import audit_log, imported_identity_text, recorded_identity_text, recorded_modules_text
 from tools.diagnostic_sessions import LiveMeasurements, diagnostic_report, export_report, save_report
 from tools.elm_console import COMMANDS, LiveConsole, PARAMETERS
 from tools.definition_catalog import DefinitionLibrary
@@ -132,7 +133,8 @@ class ConsoleView:
             self.refresh()
         elif mode == "definitions":
             self.output.text = self.library.describe(self.offline_report, self.offline_synthetic)
-            self.row(panel, (("Importuj DDT / CLIP", self.pick_definition),))
+            self.row(panel, (("Importuj DDT / CLIP", self.pick_definition),
+                             ("Importuj log PyRen", self.pick_pyren_log)))
         elif mode != "connect":
             self.read_button = self.row(panel, (("Wykonaj odczyt", self.run_current),))[0]
         if mode in ("full", "faults", "identity", "modules", "live"):
@@ -387,7 +389,7 @@ class ConsoleView:
         if self.mode == "live":
             self.start_live()
             return
-        operations = {"identity": self.console.scan_identity, "faults": self.console.scan_faults,
+        operations = {"identity": self.scan_vehicle_identity, "faults": self.console.scan_faults,
                       "full": self.scan_full, "modules": self.scan_modules}
         operation = operations.get(self.mode)
         if operation is None:
@@ -406,10 +408,15 @@ class ConsoleView:
                 "\nStan: pominięto odpytywanie. Brak zakwalifikowanych profili odczytu.")
 
     def scan_full(self):
-        return self.console.scan_all() + "\n\n" + self.unqualified_modules()
+        return "\n\n".join((self.console.scan_all(), self.unqualified_modules(),
+                              recorded_identity_text(), recorded_modules_text()))
+
+    def scan_vehicle_identity(self):
+        return self.console.scan_identity() + "\n\n" + recorded_identity_text()
 
     def scan_modules(self):
-        return "Silnik • OBD2\n" + self.console.scan_identity() + "\n\n" + self.unqualified_modules()
+        return "\n\n".join(("Silnik • OBD2\n" + self.console.scan_identity(),
+                              self.unqualified_modules(), recorded_modules_text()))
 
     def start_live(self):
         if self.live_event is not None:
@@ -622,6 +629,23 @@ class ConsoleView:
 
             self.work(lambda: self.library.import_file(base64.b64decode(
                 str(self.bridge.readDocument(uri)), validate=True)), loaded)
+
+        self.choose_document(read)
+
+    def pick_pyren_log(self, *_):
+        def read(uri):
+            if not self.prepare_bridge():
+                return
+
+            def parse():
+                payload = base64.b64decode(str(self.bridge.readDocument(uri)), validate=True)
+                return imported_identity_text(audit_log(payload.decode("utf-8-sig")))
+
+            def done(text):
+                self.output.text = text
+                self.set_status("Analiza logu offline")
+
+            self.work(parse, done)
 
         self.choose_document(read)
 
