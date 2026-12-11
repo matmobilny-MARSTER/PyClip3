@@ -30,6 +30,12 @@ class MatObdApp(App):
         scan = Button(text="Odczytaj błędy silnika", size_hint_y=None, height=dp(52))
         scan.bind(on_release=self.open_fault_scan)
         root.add_widget(scan)
+        live = BoxLayout(size_hint_y=None, height=dp(48), spacing=dp(4))
+        for label, action in (("Parametry silnika", "parameters"), ("Identyfikacja ECU", "identity")):
+            button = Button(text=label)
+            button.bind(on_release=lambda _button, a=action: self.open_live_action(a))
+            live.add_widget(button)
+        root.add_widget(live)
         self.entry = TextInput(hint_text="Wklej JSON sesji diagnostycznej",
                                multiline=True, size_hint_y=None, height=dp(100))
         root.add_widget(self.entry)
@@ -67,6 +73,11 @@ class MatObdApp(App):
         scroll.add_widget(self.body)
         root.add_widget(scroll)
         return root
+
+    def open_live_action(self, action):
+        from tools.live_console_ui import ConsoleView
+        self.live_console = ConsoleView(initial_action=action)
+        self.live_console.open()
 
     def open_fault_scan(self, *_):
         from tools.live_console_ui import ConsoleView
