@@ -32,7 +32,7 @@ public final class ElmBridge {
     // Restricted to explicitly supported, non-actuating read-only queries.
     private static final Set<String> ALLOWED = new java.util.HashSet<>(
         java.util.Arrays.asList("ATI","ATRV","ATDP","ATDPN","0100","0104","0105","010C",
-                               "010D","010F","0111","03","07"));
+                               "010B","010D","010F","0111","03","07","0900","0902","0904"));
 
     public ElmBridge(Context context) { this.context = context.getApplicationContext(); }
 
