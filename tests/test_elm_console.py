@@ -89,6 +89,55 @@ class ConsoleTests(unittest.TestCase):
         self.assertEqual(calls, ["0100"])
         self.assertFalse(self.console.ecu_responds)
 
+    def test_legacy_vehicle_identity(self):
+        vin = b"ABC12345678901234"
+        payload = b"\x00" * 3 + vin
+        frames = ["49 02 %02X " % (i + 1) + payload[i*4:i*4+4].hex(" ")
+                  for i in range(5)]
+        raw = "\r".join(["0902"] + frames)
+        self.assertEqual(decode("0902", raw, "5"), "VIN: " + vin.decode())
+        self.assertIn("niejednoznaczna", decode("0902", "\r".join(frames[:-1]), "5"))
+        self.assertIn("niejednoznaczna", decode("0902", "\r".join(frames[::-1]), "5"))
+        self.assertIn("Niepotwierdzony", decode("0902", raw, "6"))
+        self.assertIn("Usługa nieobsługiwana", decode("0900", "7F 09 11", "5"))
+
+    def test_calibration(self):
+        payload = b"CALIBRATION12345"
+        raw = "\r".join("49 04 %02X " % (i + 1) + payload[i*4:i*4+4].hex(" ")
+                        for i in range(4))
+        self.assertEqual(decode("0904", raw, "5"), "CALID: CALIBRATION12345")
+
+    def test_generic_fault_labels(self):
+        result = self.console.fault_details("Kody DTC (2): P0301, U0123")
+        self.assertIn("cylinder 1", result)
+        self.assertIn("U0123 — Brak zweryfikowanego opisu", result)
+
+    def test_supported_parameter_snapshot(self):
+        calls = []
+        replies = {"0100": "41 00 00 30 00 00", "010B": "41 0B 28", "010C": "41 0C 0B A8"}
+        class Transport:
+            def query(self, command):
+                calls.append(command)
+                return replies[command]
+        self.console.transport = Transport()
+        result = self.console.scan_parameters()
+        self.assertEqual(calls, ["0100", "010B", "010C"])
+        self.assertIn("40 kPa", result)
+        self.assertIn("746 rpm", result)
+
+    def test_identity_gates_queries_by_support(self):
+        calls = []
+        replies = {"0100": "41 00 BE 3E B8 11", "ATDPN": "5", "0900": "7F 09 11"}
+        class Transport:
+            def query(self, command):
+                calls.append(command)
+                return replies[command]
+        self.console.transport = Transport()
+        result = self.console.scan_identity()
+        self.assertEqual(calls, ["0100", "ATDPN", "0900"])
+        self.assertIn("nieustalone", result)
+        self.assertIn("Usługa nieobsługiwana", result)
+
     def test_suggestions(self):
         self.assertEqual(self.console.suggestions("obroty")[0][0], "010C")
         self.assertEqual(self.console.suggestions("01 0C")[0][0], "010C")
