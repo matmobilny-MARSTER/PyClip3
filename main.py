@@ -27,6 +27,9 @@ class MatObdApp(App):
                             size_hint_y=None, height=dp(48))
         self.status.bind(size=lambda w, s: setattr(w, "text_size", (s[0], None)))
         root.add_widget(self.status)
+        scan = Button(text="Odczytaj błędy silnika", size_hint_y=None, height=dp(52))
+        scan.bind(on_release=self.open_fault_scan)
+        root.add_widget(scan)
         self.entry = TextInput(hint_text="Wklej JSON sesji diagnostycznej",
                                multiline=True, size_hint_y=None, height=dp(100))
         root.add_widget(self.entry)
@@ -64,6 +67,11 @@ class MatObdApp(App):
         scroll.add_widget(self.body)
         root.add_widget(scroll)
         return root
+
+    def open_fault_scan(self, *_):
+        from tools.live_console_ui import ConsoleView
+        self.live_console = ConsoleView(auto_scan=True)
+        self.live_console.open()
 
     def open_console(self, *_):
         from tools.live_console_ui import ConsoleView
