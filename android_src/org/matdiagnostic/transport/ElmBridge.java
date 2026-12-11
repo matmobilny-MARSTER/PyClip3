@@ -20,6 +20,10 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.UUID;
 import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 
 public final class ElmBridge {
     private final Context context;
@@ -29,23 +33,30 @@ public final class ElmBridge {
     private InputStream input;
     private OutputStream output;
     private static final UUID SPP = UUID.fromString("00001101-0000-1000-8000-00805f9b34fb");
-    // Restricted to explicitly supported, non-actuating read-only queries.
     private static final Set<String> ALLOWED = new java.util.HashSet<>(
-        java.util.Arrays.asList("ATI","ATRV","ATDP","ATDPN","0100","0104","0105","010C",
-                               "010B","010D","010F","0111","03","07","0900","0902","0904"));
+        java.util.Arrays.asList("ATI", "ATRV", "ATDP", "ATDPN",
+            "ATZ", "ATE0", "ATL0", "ATH0", "ATSP0", "03", "07", "0900", "0902", "0904"));
+    private static final ScheduledExecutorService CONNECT_TIMER =
+        Executors.newSingleThreadScheduledExecutor(r -> {
+            Thread thread = new Thread(r, "ELM RFCOMM timeout");
+            thread.setDaemon(true);
+            return thread;
+        });
+    private static final long QUERY_INTERVAL_MS = 250;
+    private long nextVehicleQuery;
 
     public ElmBridge(Context context) { this.context = context.getApplicationContext(); }
 
     private BluetoothAdapter adapter() throws IOException {
         BluetoothManager manager = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
         BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
-        if (adapter == null || !adapter.isEnabled()) throw new IOException("Bluetooth unavailable");
+        if (adapter == null || !adapter.isEnabled()) throw new IOException("Włącz Bluetooth w ustawieniach Androida");
         return adapter;
     }
 
     private UsbManager usb() throws IOException {
         UsbManager manager = (UsbManager) context.getSystemService(Context.USB_SERVICE);
-        if (manager == null) throw new IOException("USB host unavailable");
+        if (manager == null) throw new IOException("Telefon nie udostępnia trybu USB host");
         return manager;
     }
 
@@ -59,7 +70,9 @@ public final class ElmBridge {
     public String[] usbDevices() throws IOException {
         ArrayList<String> result = new ArrayList<>();
         for (UsbSerialDriver driver : UsbSerialProber.getDefaultProber().findAllDrivers(usb()))
-            result.add(driver.getDevice().getDeviceId() + " | " + driver.getClass().getSimpleName());
+            result.add(driver.getDevice().getDeviceId() + " | "
+                    + driver.getDevice().getVendorId() + ":" + driver.getDevice().getProductId()
+                    + " | " + driver.getClass().getSimpleName());
         return result.toArray(new String[0]);
     }
 
@@ -68,12 +81,20 @@ public final class ElmBridge {
         BluetoothAdapter a = adapter();
         BluetoothDevice device = a.getRemoteDevice(address);
         if (device.getBondState() != BluetoothDevice.BOND_BONDED)
-            throw new IOException("Device not paired");
+            throw new IOException("Sparuj adapter w ustawieniach Androida");
         try {
-            socket = device.createRfcommSocketToServiceRecord(SPP);
-            socket.connect();
-            input = socket.getInputStream();
-            output = socket.getOutputStream();
+            BluetoothSocket connecting = device.createRfcommSocketToServiceRecord(SPP);
+            socket = connecting;
+            ScheduledFuture<?> timeout = CONNECT_TIMER.schedule(() -> {
+                try { connecting.close(); } catch (IOException ignored) {}
+            }, 12, TimeUnit.SECONDS);
+            try {
+                connecting.connect();
+            } finally {
+                timeout.cancel(false);
+            }
+            input = connecting.getInputStream();
+            output = connecting.getOutputStream();
         } catch (IOException | RuntimeException e) { close(); throw e; }
     }
 
@@ -84,7 +105,7 @@ public final class ElmBridge {
         for (UsbSerialDriver d : UsbSerialProber.getDefaultProber().findAllDrivers(manager))
             if (d.getDevice().getDeviceId() == id) { selected = d; break; }
         if (selected == null || selected.getPorts().size() != 1)
-            throw new IOException("USB device absent or ambiguous");
+            throw new IOException("Brak obsługiwanego adaptera USB lub niejednoznaczny port");
         if (!manager.hasPermission(selected.getDevice())) {
             Intent intent = new Intent(context.getPackageName() + ".USB_PERMISSION");
             intent.setPackage(context.getPackageName());
@@ -94,13 +115,13 @@ public final class ElmBridge {
             long deadline = android.os.SystemClock.elapsedRealtime() + 30000;
             while (!manager.hasPermission(selected.getDevice())) {
                 if (android.os.SystemClock.elapsedRealtime() >= deadline)
-                    throw new IOException("USB permission not granted");
+                    throw new IOException("Android nie przyznał dostępu do adaptera USB");
                 Thread.sleep(100);
             }
         }
         try {
             connection = manager.openDevice(selected.getDevice());
-            if (connection == null) throw new IOException("USB open failed");
+            if (connection == null) throw new IOException("Nie udało się otworzyć portu USB");
             port = selected.getPorts().get(0);
             port.open(connection);
             port.setParameters(baud, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE);
@@ -108,8 +129,14 @@ public final class ElmBridge {
     }
 
     public synchronized String query(String command) throws Exception {
-        if (!ALLOWED.contains(command)) throw new IOException("Unsupported read-only request");
-        if (socket == null && port == null) throw new IOException("Not connected");
+        if (command == null || (!ALLOWED.contains(command) && !command.matches("01[0-9A-F]{2}")))
+            throw new IOException("Niedozwolone polecenie diagnostyczne");
+        if (socket == null && port == null) throw new IOException("Brak połączenia z adapterem");
+        boolean vehicleQuery = !command.startsWith("AT");
+        if (vehicleQuery) {
+            long delay = nextVehicleQuery - android.os.SystemClock.elapsedRealtime();
+            if (delay > 0) Thread.sleep(delay);
+        }
         byte[] request = (command + "\r").getBytes(StandardCharsets.US_ASCII);
         ByteArrayOutputStream response = new ByteArrayOutputStream();
         long deadline = android.os.SystemClock.elapsedRealtime() + 10000;
@@ -123,19 +150,28 @@ public final class ElmBridge {
                 else {
                     if (input.available() == 0) { Thread.sleep(15); continue; }
                     n = input.read(chunk, 0, Math.min(chunk.length, input.available()));
-                    if (n < 0) throw new IOException("Connection closed");
+                    if (n < 0) throw new IOException("Połączenie z adapterem zostało zamknięte");
                 }
                 for (int i = 0; i < n; i++) {
                     if (chunk[i] == '>') {
-                        if (i != n - 1) throw new IOException("Trailing data after prompt");
+                        for (int j = i + 1; j < n; j++) {
+                            if (chunk[j] != '\r' && chunk[j] != '\n' && chunk[j] != ' ')
+                                throw new IOException("Nadmiarowe dane za znakiem gotowości ELM");
+                        }
                         return response.toString("US-ASCII");
                     }
-                    if (response.size() >= 8192) throw new IOException("Response too long");
+                    if (response.size() >= 8192) throw new IOException("Odpowiedź adaptera jest za długa");
                     response.write(chunk[i]);
                 }
             }
-            throw new IOException("ELM response timeout");
-        } catch (Exception e) { close(); throw e; }
+            throw new IOException("Przekroczono czas oczekiwania na odpowiedź ELM327");
+        } catch (Exception e) {
+            close();
+            throw e;
+        } finally {
+            if (vehicleQuery)
+                nextVehicleQuery = android.os.SystemClock.elapsedRealtime() + QUERY_INTERVAL_MS;
+        }
     }
 
     public String readDocument(String uri) throws IOException {
@@ -149,6 +185,16 @@ public final class ElmBridge {
                 bytes.write(buffer, 0, n);
             }
             return android.util.Base64.encodeToString(bytes.toByteArray(), android.util.Base64.NO_WRAP);
+        }
+    }
+
+    public void writeDocument(String uri, String encoded) throws IOException {
+        if (encoded == null || encoded.length() > 2 * 1024 * 1024)
+            throw new IOException("Raport jest za duży");
+        try (OutputStream stream = context.getContentResolver().openOutputStream(
+                android.net.Uri.parse(uri), "wt")) {
+            if (stream == null) throw new IOException("Nie można otworzyć pliku raportu");
+            stream.write(android.util.Base64.decode(encoded, android.util.Base64.NO_WRAP));
         }
     }
 

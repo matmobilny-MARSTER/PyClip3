@@ -38,16 +38,20 @@ def save_last(directory, session):
         raise ValueError("Synthetic demo cannot replace saved session")
     text = json.dumps(session, ensure_ascii=False, allow_nan=False)
     decode_session(text)
-    folder = Path(directory)
-    folder.mkdir(parents=True, exist_ok=True)
+    write_atomic(Path(directory) / "last_session.json", text)
+
+
+def write_atomic(path, text):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
     name = None
     try:
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=folder, delete=False) as handle:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as handle:
             name = handle.name
             handle.write(text)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(name, folder / "last_session.json")
+        os.replace(name, path)
     finally:
         if name is not None and os.path.exists(name):
             os.unlink(name)

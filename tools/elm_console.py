@@ -3,19 +3,17 @@ import re
 from collections import deque
 from tools.clio_fault_catalog import describe_fault
 
+from threading import RLock
+from tools.obd_parameters import MASKS, PARAMETERS, STATUS, describe_status, numeric_value
+
 CATALOG = (
     ("ATI", "Identyfikacja adaptera", ""),
     ("ATRV", "Napięcie zasilania", "V"),
     ("ATDP", "Opis protokołu", ""),
     ("ATDPN", "Numer protokołu", ""),
     ("0100", "Obsługiwane PID 01–20", ""),
-    ("0104", "Obciążenie silnika", "%"),
-    ("0105", "Temperatura płynu", "°C"),
-    ("010B", "Ciśnienie w kolektorze MAP", "kPa"),
-    ("010C", "Obroty silnika", "rpm"),
-    ("010D", "Prędkość pojazdu", "km/h"),
-    ("010F", "Temperatura powietrza dolotowego", "°C"),
-    ("0111", "Położenie przepustnicy", "%"),
+    *((cmd, row[0], row[1]) for cmd, row in PARAMETERS.items()),
+    *((cmd, row[0], "") for cmd, row in STATUS.items()),
     ("03", "Odczyt kodów usterek", ""),
     ("07", "Odczyt oczekujących kodów usterek", ""),
     ("0900", "Obsługiwane informacje pojazdu", ""),
@@ -23,6 +21,35 @@ CATALOG = (
     ("0904", "Identyfikator kalibracji", ""),
 )
 COMMANDS = {item[0]: item for item in CATALOG}
+INITIALIZE = ("ATZ", "ATE0", "ATL0", "ATH0", "ATSP0")
+ADAPTER_ERRORS = {"NO DATA", "UNABLE TO CONNECT", "STOPPED", "BUS ERROR", "?",
+                  "CAN ERROR", "BUS INIT: ERROR", "ERROR", "BUFFER FULL"}
+PROTOCOLS = {"3": "ISO 9141-2", "4": "ISO 14230-4 KWP2000 (Slow Init)",
+             "5": "ISO 14230-4 KWP2000 (Fast Init)"}
+
+
+def response_lines(command, response):
+    lines = [x.strip() for x in response.replace("\r", "\n").split("\n") if x.strip()]
+    return [x for x in lines if x.upper().replace(" ", "") != command
+            and x.upper() not in ("BUS INIT: OK", "SEARCHING...", "SEARCHING…")]
+
+
+def payload_bytes(line):
+    if not re.fullmatch(r"[0-9a-fA-F ]+", line):
+        return None
+    try:
+        return bytes.fromhex(line)
+    except ValueError:
+        return None
+
+
+def mode01_payload(command, response):
+    lines = response_lines(command, response)
+    data = payload_bytes(lines[0]) if len(lines) == 1 else None
+    if data and data.startswith(bytes((0x41, int(command[2:], 16)))):
+        return data[2:]
+    return None
+
 
 def normalize(command):
     if not isinstance(command, str) or len(command) > 40 or not re.fullmatch(r"[a-zA-Z0-9 ]+", command):
@@ -73,36 +100,41 @@ def legacy_identity(command, lines, protocol):
         return "Nieprawidłowy identyfikator kalibracji"
     return "CALID: " + data.decode("ascii")
 
-def mask_pids(data):
+def mask_pids(data, base=0):
     mask = int.from_bytes(data, "big")
-    return [f"{i:02X}" for i in range(1, 33) if mask & (1 << (32-i))]
+    return [f"{base + i:02X}" for i in range(1, 33)
+            if base + i <= 255 and mask & (1 << (32 - i))]
+
 
 def decode(command, response, protocol=None):
-    if command not in COMMANDS:
+    if command not in COMMANDS and not re.fullmatch(r"01[0-9A-F]{2}", command):
         return "Brak zaufanej definicji"
-    lines = [x.strip() for x in response.replace("\r", "\n").split("\n") if x.strip()]
-    lines = [x for x in lines if x.upper().replace(" ", "") != command
-             and x.upper() not in ("BUS INIT: OK", "SEARCHING...", "SEARCHING…")]
+    lines = response_lines(command, response)
+    if command.startswith("AT"):
+        lines = list(dict.fromkeys(lines))
     if command in ("0902", "0904") and len(lines) > 1:
         return legacy_identity(command, lines, protocol)
     if len(lines) != 1:
         return "Odpowiedź wielowierszowa lub pusta – bez dekodowania"
     line = lines[0]
-    if line.upper() in ("NO DATA", "UNABLE TO CONNECT", "STOPPED", "BUS ERROR", "?", "CAN ERROR"):
+    if line.upper() in ADAPTER_ERRORS:
         return "Status adaptera: " + line
     if command.startswith("AT"):
         return line
     if not re.fullmatch(r"[0-9a-fA-F ]+", line):
         return "Odpowiedź nierozpoznana"
-    try:
-        data = bytes.fromhex(line)
-    except ValueError:
+    data = payload_bytes(line)
+    if data is None:
         return "Nieprawidłowe HEX"
     if command in ("03", "07"):
         return decode_dtc(command, data, protocol)
+    if len(data) == 3 and data[:2] == bytes((0x7F, int(command[:2], 16))):
+        if data[2] == 0x11:
+            return "Usługa nieobsługiwana (NRC 11)"
+        if data[2] == 0x12:
+            return "Żądanie nieobsługiwane (NRC 12)"
+        return f"Odpowiedź negatywna ECU (NRC {data[2]:02X})"
     if command.startswith("09"):
-        if len(data) == 3 and data[:2] == b"\x7f\x09":
-            return "Usługa nieobsługiwana (NRC 11)" if data[2] == 0x11 else f"Odpowiedź negatywna ECU (NRC {data[2]:02X})"
         if command == "0900":
             if len(data) != 6 or data[:2] != b"\x49\x00":
                 return "Nieprawidłowa maska informacji pojazdu"
@@ -110,22 +142,25 @@ def decode(command, response, protocol=None):
         return legacy_identity(command, lines, protocol)
     if data[:2] != bytes([0x41, int(command[2:], 16)]):
         return "Odpowiedź nie pasuje do zapytania"
-    expected = 4 if command == "010C" else 6 if command == "0100" else 3
-    if len(data) != expected:
-        return "Nieprawidłowa długość odpowiedzi"
-    if command == "0100":
-        supported = mask_pids(data[2:])
+    payload = data[2:]
+    if command in MASKS:
+        if len(payload) != 4:
+            return "Nieprawidłowa długość odpowiedzi"
+        supported = mask_pids(payload, int(command[2:], 16))
         return "Obsługiwane PID: " + (", ".join(supported) or "brak")
-    a = data[2]
-    if command == "010C":
-        value = (a * 256 + data[3]) / 4
-    elif command in ("0105", "010F"):
-        value = a - 40
-    elif command in ("0104", "0111"):
-        value = a * 100 / 255
-    else:
-        value = a
-    return f"{value:g} {COMMANDS[command][2]}"
+    if command in STATUS:
+        if len(payload) != STATUS[command][1]:
+            return "Nieprawidłowa długość odpowiedzi"
+        return describe_status(command, payload)
+    if command in PARAMETERS:
+        value = numeric_value(command, payload)
+        if value is None:
+            return "Nieprawidłowa długość odpowiedzi"
+        return f"{value:g} {PARAMETERS[command][1]}"
+    if not payload:
+        return "Nieprawidłowa długość odpowiedzi"
+    return "Dane surowe: " + payload.hex(" ").upper()
+
 
 class LiveConsole:
     def __init__(self):
@@ -134,6 +169,49 @@ class LiveConsole:
         self.transport = None
         self.protocol = None
         self.ecu_responds = False
+        self.lock = RLock()
+
+    def attach(self, transport):
+        with self.lock:
+            self.transport = transport
+            self.protocol = None
+            self.ecu_responds = False
+            try:
+                for command in INITIALIZE:
+                    response = self._query(command)
+                    lines = response_lines(command, response)
+                    if command == "ATZ":
+                        if not lines or any(line.upper() in ADAPTER_ERRORS for line in lines):
+                            raise ValueError("Adapter nie odpowiedział na reset ELM327")
+                    elif [line.upper() for line in lines] != ["OK"]:
+                        raise ValueError(f"Adapter odrzucił inicjalizację {command}")
+                identity = self.execute("ATI")[3]
+                if not identity or identity.startswith(("Status adaptera:", "Odpowiedź wielowierszowa")):
+                    raise ValueError("Brak identyfikacji adaptera ELM327")
+                self.probe()
+                return identity
+            except Exception:
+                self.detach()
+                raise
+
+    def detach(self):
+        with self.lock:
+            self.transport = None
+            self.protocol = None
+            self.ecu_responds = False
+
+    def probe(self, protocol=True):
+        self.ecu_responds = False
+        if protocol:
+            self.protocol = None
+        row = self.execute("0100")
+        if self.ecu_responds and protocol:
+            self.execute("ATDPN")
+        return row
+
+    def protocol_label(self):
+        code = (self.protocol or "").removeprefix("A")
+        return PROTOCOLS.get(code, code or "nieustalony")
 
     def suggestions(self, query=""):
         query = query.strip().casefold()
@@ -151,38 +229,47 @@ class LiveConsole:
         else:
             self.favorites.add(command)
 
-    def execute(self, command):
-        command = normalize(command)
-        if command not in COMMANDS:
-            raise ValueError("Polecenie spoza zweryfikowanego katalogu odczytu")
+    def _query(self, command):
         if self.transport is None:
             raise ValueError("Brak połączenia z adapterem")
         response = self.transport.query(command)
         if not isinstance(response, str) or len(response) > 8192:
             raise ValueError("Nieprawidłowa odpowiedź adaptera")
-        _, label, _ = COMMANDS[command]
-        decoded = decode(command, response, self.protocol)
-        if command == "ATDPN":
-            self.protocol = decoded if re.fullmatch(r"A?[0-9A-C]", decoded.upper()) else None
-        if command == "0100":
-            self.ecu_responds = decoded.startswith("Obsługiwane PID:")
-        row = (command, label, response, decoded)
-        self.history.append(row)
-        return row
+        return response
 
-    def scan_faults(self):
-        self.ecu_responds = False
-        self.protocol = None
-        probe = self.execute("0100")
-        if not self.ecu_responds:
-            return "Brak potwierdzenia komunikacji z ECU: " + probe[3]
-        protocol = self.execute("ATDPN")
-        stored = self.execute("03")
-        pending = self.execute("07")
-        return ("Silnik • standard OBD2 (nie pełny skan Renault)\n"
-                + "Protokół: " + protocol[3] + "\n"
-                + "Zapisane: " + self.fault_details(stored[3]) + "\n"
-                + "Oczekujące: " + self.fault_details(pending[3]))
+    def execute(self, command):
+        command = normalize(command)
+        if command not in COMMANDS:
+            raise ValueError("Polecenie spoza zweryfikowanego katalogu odczytu")
+        return self._execute(command)
+
+    def _execute(self, command):
+        with self.lock:
+            response = self._query(command)
+            label = COMMANDS.get(command, (command, "PID " + command[2:]))[1]
+            decoded = decode(command, response, self.protocol)
+            if command == "ATDPN":
+                code = decoded.upper()
+                self.protocol = code if re.fullmatch(r"A?[1-9A-C]", code) else None
+            if command == "0100":
+                self.ecu_responds = decoded.startswith("Obsługiwane PID:")
+            row = (command, label, response, decoded)
+            self.history.append(row)
+            return row
+
+    def scan_faults(self, probe=None):
+        with self.lock:
+            if probe is None:
+                probe = self.probe()
+            if not self.ecu_responds:
+                return "Brak potwierdzenia komunikacji z ECU: " + probe[3]
+            stored = self.execute("03")
+            pending = self.execute("07")
+            return ("Silnik • standard OBD2\n"
+                    + "Protokół: " + self.protocol_label() + "\n"
+                    + "Zapisane: " + self.fault_details(stored[3]) + "\n"
+                    + "Oczekujące: " + self.fault_details(pending[3]) + "\n"
+                    + "Obecne: status Renault wymaga zweryfikowanej definicji ECU")
 
     @staticmethod
     def fault_details(decoded):
@@ -195,35 +282,73 @@ class LiveConsole:
             labels.append(code + " — " + (desc["label"] if desc else "Brak zweryfikowanego opisu"))
         return decoded + "\n" + "\n".join(labels)
 
-    def scan_parameters(self):
-        probe = self.execute("0100")
-        if not self.ecu_responds:
-            return "Brak potwierdzenia komunikacji z ECU: " + probe[3]
-        supported = set(probe[3].split(": ", 1)[1].split(", "))
-        result = ["Silnik • pojedynczy odczyt parametrów OBD2"]
-        for command, label, _unit in CATALOG:
-            if command.startswith("01") and command != "0100" and command[2:] in supported:
-                row = self.execute(command)
-                result.append(label + ": " + row[3])
-        return "\n".join(result)
+    def available_parameters(self, probe=None):
+        with self.lock:
+            if probe is None:
+                probe = self.probe(protocol=False)
+            if not self.ecu_responds:
+                return ()
+            supported = []
+            row = probe
+            for mask in MASKS:
+                payload = mode01_payload(mask, row[2])
+                if payload is None or len(payload) != 4:
+                    break
+                found = mask_pids(payload, int(mask[2:], 16))
+                supported.extend("01" + pid for pid in found if int(pid, 16) % 32)
+                next_base = int(mask[2:], 16) + 32
+                if next_base > 255 or f"{next_base:02X}" not in found:
+                    break
+                row = self._execute(f"01{next_base:02X}")
+            return tuple(supported)
 
-    def scan_identity(self):
-        self.protocol = None
-        probe = self.execute("0100")
-        if not self.ecu_responds:
-            return "Brak potwierdzenia komunikacji z ECU: " + probe[3]
-        proto = self.execute("ATDPN")[3]
-        result = ["Protokół: " + proto, "Rodzina / program / VDIAG: nieustalone"]
-        if not re.fullmatch(r"A?[345]", self.protocol or ""):
-            return "\n".join(result + ["Format identyfikacji tego protokołu niezakwalifikowany"])
-        info = self.execute("0900")[3]
-        result.append(info)
-        if info.startswith("Obsługiwane informacje: "):
-            supported = set(info.split(": ", 1)[1].split(", "))
-            for pid in ("02", "04"):
-                if pid in supported:
-                    result.append(self.execute("09" + pid)[3])
-        return "\n".join(result)
+    def sample(self, command):
+        if command not in PARAMETERS and command != "ATRV":
+            raise ValueError("Parametr nie ma zweryfikowanej skali")
+        row = self.execute(command)
+        if command == "ATRV":
+            return float(row[3][:-1]) if re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]+)?V", row[3]) else None
+        payload = mode01_payload(command, row[2])
+        return numeric_value(command, payload) if payload is not None else None
+
+    def scan_parameters(self, probe=None):
+        with self.lock:
+            if probe is None:
+                probe = self.probe(protocol=False)
+            if not self.ecu_responds:
+                return "Brak potwierdzenia komunikacji z ECU: " + probe[3]
+            result = ["Silnik • parametry OBD2"]
+            for command in self.available_parameters(probe):
+                row = self._execute(command)
+                result.append(row[1] + ": " + row[3])
+            return "\n".join(result)
+
+    def scan_identity(self, probe=None):
+        with self.lock:
+            if probe is None:
+                probe = self.probe()
+            if not self.ecu_responds:
+                return "Brak potwierdzenia komunikacji z ECU: " + probe[3]
+            result = ["Protokół: " + self.protocol_label(),
+                      "Rodzina / program / VDIAG: nieustalone"]
+            if not re.fullmatch(r"A?[345]", self.protocol or ""):
+                return "\n".join(result + ["Format identyfikacji tego protokołu niezakwalifikowany"])
+            info = self.execute("0900")[3]
+            result.append(info)
+            if info.startswith("Obsługiwane informacje: "):
+                supported = set(info.split(": ", 1)[1].split(", "))
+                for pid in ("02", "04"):
+                    if pid in supported:
+                        result.append(self.execute("09" + pid)[3])
+            return "\n".join(result)
+
+    def scan_all(self):
+        with self.lock:
+            probe = self.probe()
+            if not self.ecu_responds:
+                return self.scan_faults(probe)
+            return "\n\n".join((self.scan_faults(probe), self.scan_identity(probe),
+                                self.scan_parameters(probe)))
 
     def export(self):
         lines = ["MAT OBD2 – odpowiedzi rzeczywistego adaptera (nie potwierdzają tożsamości ECU)"]
