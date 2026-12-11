@@ -1,0 +1,726 @@
+"""Kivy live console. Android transports are loaded only on Android."""
+from threading import Thread
+from pathlib import Path
+import json
+import base64
+import traceback
+from kivy.logger import Logger
+
+from kivy.clock import Clock
+from kivy.graphics import Color, Line
+from kivy.uix.widget import Widget
+from kivy.core.clipboard import Clipboard
+from kivy.metrics import dp
+from kivy.utils import platform
+from kivy.uix.boxlayout import BoxLayout
+from kivy.uix.button import Button
+from kivy.uix.label import Label
+from kivy.uix.popup import Popup
+from kivy.uix.scrollview import ScrollView
+from kivy.uix.spinner import Spinner
+from kivy.uix.textinput import TextInput
+
+from tools.clio_storage import write_atomic
+from tools.clio_live_identity import audit_log, imported_identity_text, recorded_identity_text, recorded_modules_text
+from tools.diagnostic_sessions import LiveMeasurements, diagnostic_report, export_report, save_report
+from tools.elm_console import COMMANDS, LiveConsole, PARAMETERS
+from tools.definition_catalog import DefinitionLibrary
+
+class ConsoleView:
+    TITLES = {"connect": "Połącz z samochodem", "full": "Pełna diagnostyka",
+              "faults": "Odczytaj błędy", "live": "Parametry na żywo",
+              "identity": "Informacje o pojeździe", "modules": "Sterowniki ECU",
+              "console": "Konsola ELM327", "definitions": "Baza DDT/CLIP"}
+
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        self.console = LiveConsole()
+        self.bridge = None
+        self.library = None
+        self.busy = False
+        self.visible = False
+        self.reconnecting = False
+        self.reconnect_event = None
+        self.file_callback = None
+        self.last_error = ""
+        self.last_report = None
+        self.live_event = None
+        self.measurements = None
+        self.available_live = ()
+        self.pending_action = None
+        self.offline_report = None
+        self.offline_synthetic = False
+        self.kind = None
+        self.mode = None
+        self.preferences = self.load_preferences()
+
+    def load_preferences(self):
+        try:
+            path = self.directory / "adapter.json"
+            if path.stat().st_size <= 4096:
+                record = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(record, dict):
+                    return record
+        except (OSError, ValueError):
+            pass
+        return {}
+
+    def set_auto_reconnect(self, enabled):
+        self.preferences["reconnect"] = bool(enabled)
+        self.save_preferences()
+
+    def save_preferences(self):
+        try:
+            write_atomic(self.directory / "adapter.json", json.dumps(self.preferences))
+        except OSError as exc:
+            Logger.warning("ELM327 preferences: " + str(exc))
+
+    def open(self, mode="console"):
+        if self.busy:
+            return
+        self.mode = mode
+        self.visible = True
+        self.pending_action = mode
+        connected = self.console.transport is not None
+        panel = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(6),
+                          size_hint_y=None)
+        viewport = ScrollView(do_scroll_x=False)
+        viewport.add_widget(panel)
+
+        def fit_panel(*_):
+            panel.height = max(viewport.height, panel.minimum_height)
+        panel.bind(minimum_height=fit_panel)
+        viewport.bind(height=fit_panel)
+        self.status = Label(text="Adapter połączony" if connected else "Wybierz adapter ELM327",
+                            size_hint_y=None, height=dp(50))
+        self.status.bind(size=lambda w, s: setattr(w, "text_size", (s[0], s[1])))
+        panel.add_widget(self.status)
+        if self.library is None:
+            self.library = DefinitionLibrary(self.directory)
+        self.kind = Spinner(text=self.preferences.get("kind", "Bluetooth"),
+                            values=("Bluetooth", "USB"), size_hint_y=None, height=dp(42))
+        self.kind.bind(text=self.reset_devices)
+        self.devices = Spinner(text="Wybierz adapter", values=(),
+                               size_hint_y=None, height=dp(44))
+        self.baud = Spinner(text=str(self.preferences.get("baud", 38400)),
+                            values=("38400", "115200", "9600", "57600"),
+                            size_hint_y=None, height=dp(40))
+        self.connection_panel = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(4))
+        self.connection_panel.bind(minimum_height=self.connection_panel.setter("height"))
+        for widget in (self.kind, self.devices, self.baud):
+            self.connection_panel.add_widget(widget)
+        self.connection_buttons = self.row(self.connection_panel, (("Lista urządzeń", self.list_devices),
+                                                                   ("Połącz", self.connect),
+                                                                   ("Rozłącz", self.disconnect)))
+        if mode != "definitions":
+            panel.add_widget(self.connection_panel)
+        self.entry = TextInput(hint_text="Polecenie / parametr / nazwa z DDT",
+                               multiline=False, size_hint_y=None, height=dp(42))
+        self.entry.bind(text=self.refresh, on_text_validate=self.execute)
+        self.choices = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(2))
+        self.choices.bind(minimum_height=self.choices.setter("height"))
+        if mode == "console":
+            panel.add_widget(self.entry)
+            scroll = ScrollView(size_hint_y=0.46, size_hint_min_y=dp(85))
+            scroll.add_widget(self.choices)
+            panel.add_widget(scroll)
+        self.output = TextInput(text="Brak danych z samochodu", readonly=True, multiline=True,
+                                size_hint_min_y=dp(110))
+        panel.add_widget(self.output)
+        self.live_select = Spinner(text="Wybierz parametr", values=(),
+                                   size_hint_y=None, height=dp(43))
+        self.live_select.bind(text=self.switch_live_parameter)
+        self.graph = Widget(size_hint_y=None, height=dp(122))
+        self.graph.bind(pos=self.draw_graph, size=self.draw_graph)
+        if mode == "live":
+            panel.add_widget(self.live_select)
+            panel.add_widget(self.graph)
+            self.row(panel, (("Pauza / wznów", self.toggle_live), ("Nowa sesja", self.new_measurements)))
+        self.read_button = None
+        if mode == "console":
+            self.read_button = self.row(panel, (("Odczytaj", self.execute), ("Ulubione", self.favorite),
+                                                 ("Kopiuj log", self.copy_log)))[0]
+            self.refresh()
+        elif mode == "definitions":
+            self.output.text = self.library.describe(self.offline_report, self.offline_synthetic)
+            self.row(panel, (("Importuj DDT / CLIP", self.pick_definition),
+                             ("Importuj log PyRen", self.pick_pyren_log)))
+        elif mode != "connect":
+            self.read_button = self.row(panel, (("Wykonaj odczyt", self.run_current),))[0]
+        if mode in ("full", "faults", "identity", "modules", "live"):
+            self.row(panel, (("Zapisz sesję", self.save_current), ("Eksportuj raport", self.choose_export)))
+        self.row(panel, (("Wróć", self.close),))
+        self.popup = Popup(title=self.TITLES[mode], content=viewport,
+                           size_hint=(0.98, 0.96), auto_dismiss=False)
+        self.popup.open()
+        self.set_connection_controls(connected)
+        if mode == "definitions":
+            return
+        if connected:
+            self.run_current()
+        else:
+            self.reset_devices()
+
+    def set_connection_controls(self, connected):
+        compact = connected and self.mode != "connect"
+        self.connection_panel.spacing = 0 if compact else dp(4)
+        for control, height, show in ((self.kind, 42, not compact),
+                                      (self.devices, 44, not compact),
+                                      (self.baud, 40, not compact and self.kind.text == "USB")):
+            control.height = dp(height) if show else 0
+            control.opacity = int(show)
+            control.disabled = connected or not show
+        buttons = self.connection_buttons
+        bar = buttons[0].parent
+        bar.height = 0 if compact else dp(42)
+        bar.opacity = int(not compact)
+        buttons[0].disabled = buttons[1].disabled = connected
+        buttons[2].disabled = not connected or compact
+        if self.read_button is not None:
+            self.read_button.disabled = not connected
+
+    @staticmethod
+    def row(parent, items):
+        bar = BoxLayout(size_hint_y=None, height=dp(42), spacing=dp(3))
+        buttons = []
+        for label, fn in items:
+            button = Button(text=label, halign="center", valign="middle")
+            button.bind(size=lambda w, s: setattr(w, "text_size", (s[0] - dp(6), s[1])))
+            button.bind(on_release=fn)
+            bar.add_widget(button)
+            buttons.append(button)
+        parent.add_widget(bar)
+        return buttons
+
+    def set_status(self, text):
+        if self.visible:
+            self.status.text = text
+
+    def init_bridge(self):
+        if platform != "android":
+            raise ValueError("Transport sprzętowy dostępny wyłącznie na Androidzie")
+        if self.bridge is None:
+            from jnius import autoclass
+            activity = autoclass("org.kivy.android.PythonActivity").mActivity
+            self.bridge = autoclass("org.matdiagnostic.transport.ElmBridge")(activity)
+        return self.bridge
+
+    def report_error(self, exc):
+        self.last_error = traceback.format_exc()
+        if self.last_error.strip() == 'NoneType: None':
+            self.last_error = str(exc)
+        Logger.error('ELM327: ' + self.last_error)
+        self.output.text = str(exc)
+        self.set_status("Nie można przygotować transportu ELM327")
+
+    def prepare_bridge(self):
+        # Resolve application classes on Kivy's original Python thread, not a JNI worker.
+        try:
+            self.init_bridge()
+            return True
+        except Exception as exc:
+            self.report_error(exc)
+            return False
+
+    def work(self, fn, done, failed=None, quiet=False):
+        if self.busy or not self.visible:
+            return
+        self.busy = True
+        if not quiet:
+            self.set_status("Trwa operacja…")
+
+        def worker():
+            try:
+                value = fn()
+            except Exception as exc:
+                diagnostic = traceback.format_exc()
+                details = str(exc).splitlines()
+                message = details[0] if details else type(exc).__name__
+                Clock.schedule_once(lambda dt: complete(None, (message, diagnostic)), 0)
+            else:
+                Clock.schedule_once(lambda dt: complete(value, None), 0)
+        def complete(value, error):
+            self.busy = False
+            if not self.visible:
+                return
+            if error is not None:
+                message, self.last_error = error
+                Logger.error("ELM327: " + self.last_error)
+                self.set_status(message)
+                self.output.text = message
+                if failed is not None:
+                    failed()
+            else:
+                done(value)
+        Thread(target=worker, daemon=True).start()
+
+    def bluetooth_permission(self, action):
+        if platform != "android":
+            self.set_status("Transport sprzętowy dostępny wyłącznie na Androidzie")
+            return
+        from jnius import autoclass
+        if autoclass("android.os.Build$VERSION").SDK_INT < 31:
+            action()
+            return
+        from android.permissions import check_permission, request_permissions
+        permission = "android.permission.BLUETOOTH_CONNECT"
+        if check_permission(permission):
+            action()
+        else:
+            def result(_permissions, grants):
+                def deliver(_dt):
+                    if not self.visible:
+                        return
+                    if grants and all(grants):
+                        action()
+                    else:
+                        self.set_status("Nie przyznano dostępu Bluetooth")
+                Clock.schedule_once(deliver, 0)
+            request_permissions([permission], result)
+
+    def reset_devices(self, *_):
+        self.devices.values = ()
+        self.devices.text = "Wybierz adapter"
+        self.set_connection_controls(False)
+        if platform == "android":
+            Clock.schedule_once(self.list_devices, 0)
+
+    def list_devices(self, *_):
+        if self.busy or self.console.transport is not None:
+            return
+        kind = self.kind.text
+        def start():
+            if not self.prepare_bridge():
+                return
+            self.work(lambda: list(self.bridge.pairedBluetooth()
+                                  if kind == "Bluetooth" else self.bridge.usbDevices()),
+                      lambda values: self.show_devices(kind, values))
+        if kind == "Bluetooth":
+            self.bluetooth_permission(start)
+        else:
+            start()
+
+    def show_devices(self, kind, values):
+        if not self.visible or self.kind.text != kind:
+            return
+        values = tuple(str(v) for v in values)
+        self.devices.values = values
+        remember = []
+        if self.preferences.get("kind") == kind:
+            remember = [value for value in values if self.device_key(kind, value) == self.preferences.get("key")]
+        automatic = len(remember) == 1 and self.preferences.get("reconnect", True)
+        if len(remember) == 1:
+            self.devices.text = remember[0]
+        elif len(values) == 1:
+            self.devices.text = values[0]
+        else:
+            self.devices.text = "Wybierz adapter"
+        hint = "Sprawdź parowanie Bluetooth" if kind == "Bluetooth" else "Podłącz adapter USB OTG"
+        self.set_status("Wybierz urządzenie lub naciśnij Połącz" if values else hint)
+        if automatic and (self.pending_action is not None or self.reconnecting):
+            self.connect()
+
+    @staticmethod
+    def device_key(kind, value):
+        fields = value.split(" | ")
+        return fields[0] if kind == "Bluetooth" else fields[1] if len(fields) == 3 else None
+
+    def connect(self, *_):
+        if self.busy or self.console.transport is not None:
+            return
+        value = self.devices.text
+        kind = self.kind.text
+        if value not in self.devices.values:
+            self.set_status("Najpierw wybierz rozpoznany adapter")
+            return
+        identifier = value.split(" | ", 1)[0]
+        baud = int(self.baud.text)
+
+        def operation():
+            try:
+                if kind == "Bluetooth":
+                    self.bridge.connectBluetooth(identifier)
+                else:
+                    self.bridge.connectUsb(int(identifier), baud)
+                return self.console.attach(self.bridge)
+            except Exception:
+                self.bridge.close()
+                raise
+
+        def ready(identity):
+            self.preferences.update(kind=kind, key=self.device_key(kind, value), baud=baud)
+            self.save_preferences()
+            self.set_connection_controls(True)
+            self.last_error = ""
+            self.reconnecting = False
+            self.set_status("ECU odpowiada • " + self.console.protocol_label() if self.console.ecu_responds
+                            else "ELM327 połączony • ECU nie odpowiedziało")
+            self.output.text = "Adapter: " + identity
+            self.run_current()
+
+        def failed():
+            self.pending_action = None
+            self.reconnecting = False
+            self.reset_connection()
+
+        def start():
+            if self.prepare_bridge():
+                self.work(operation, ready, failed)
+
+        if kind == "Bluetooth":
+            self.bluetooth_permission(start)
+        else:
+            start()
+
+    def reset_connection(self):
+        self.pause_live()
+        self.console.detach()
+        self.set_connection_controls(False)
+
+    def connection_lost(self):
+        self.reset_connection()
+        if self.preferences.get("reconnect", True) and self.preferences.get("key"):
+            self.pending_action = self.mode
+            self.reconnecting = True
+            self.reconnect_event = Clock.schedule_once(self.list_devices, 2)
+
+    def disconnect(self, *_):
+        if self.busy:
+            return
+        self.pending_action = None
+        self.reconnecting = False
+        if self.reconnect_event is not None:
+            self.reconnect_event.cancel()
+        self.pause_live()
+        if self.bridge is None or self.console.transport is None:
+            self.reset_connection()
+            self.set_status("Rozłączono")
+            return
+
+        def done(_):
+            self.reset_connection()
+            self.set_status("Rozłączono")
+        self.work(self.bridge.close, done, self.reset_connection)
+
+    def run_current(self, *_):
+        self.pending_action = None
+        if self.busy or self.console.transport is None:
+            return
+        if self.mode == "live":
+            self.start_live()
+            return
+        operations = {"identity": self.scan_vehicle_identity, "faults": self.console.scan_faults,
+                      "full": self.scan_full, "modules": self.scan_modules}
+        operation = operations.get(self.mode)
+        if operation is None:
+            return
+
+        def done(summary):
+            self.output.text = summary
+            self.last_report = diagnostic_report(self.TITLES[self.mode], summary, self.console.protocol)
+            self.set_status("ECU odpowiada • " + self.console.protocol_label() if self.console.ecu_responds
+                            else "Brak potwierdzenia komunikacji z ECU")
+        self.work(operation, done, self.connection_lost)
+
+    @staticmethod
+    def unqualified_modules():
+        return ("UCH, ABS/ESP, SRS, wskaźniki, wspomaganie, klimatyzacja i moduły opcjonalne"
+                "\nStan: pominięto odpytywanie. Brak zakwalifikowanych profili odczytu.")
+
+    def scan_full(self):
+        return "\n\n".join((self.console.scan_all(), self.unqualified_modules(),
+                              recorded_identity_text(), recorded_modules_text()))
+
+    def scan_vehicle_identity(self):
+        return self.console.scan_identity() + "\n\n" + recorded_identity_text()
+
+    def scan_modules(self):
+        return "\n\n".join(("Silnik • OBD2\n" + self.console.scan_identity(),
+                              self.unqualified_modules(), recorded_modules_text()))
+
+    def start_live(self):
+        if self.live_event is not None:
+            return
+
+        def discover():
+            commands = self.console.available_parameters()
+            return ("ATRV", *(cmd for cmd in commands if cmd in PARAMETERS))
+
+        def ready(commands):
+            self.available_live = commands
+            self.live_select.values = tuple(COMMANDS[cmd][1] for cmd in commands)
+            if self.live_select.text not in self.live_select.values:
+                default = "010C" if "010C" in commands else "ATRV"
+                self.live_select.text = COMMANDS[default][1]
+            if self.measurements is None:
+                self.measurements = LiveMeasurements()
+            self.live_event = Clock.schedule_interval(self.poll_live, 0.7)
+            self.set_status("Pomiary z ELM327 • co najmniej 700 ms między odczytami")
+        self.work(discover, ready, self.connection_lost)
+
+    def poll_live(self, *_):
+        if self.busy:
+            return
+        command = self.selected_parameter()
+        if command is None:
+            return
+
+        def done(value):
+            if value is not None:
+                self.measurements.add(command, value)
+            self.show_measurement(command, value)
+        self.work(lambda: self.console.sample(command), done, self.connection_lost, quiet=True)
+
+    def selected_parameter(self):
+        return next((cmd for cmd in self.available_live
+                     if COMMANDS[cmd][1] == self.live_select.text), None)
+
+    def switch_live_parameter(self, *_):
+        self.draw_graph()
+
+    def show_measurement(self, command, value):
+        _, label, unit = COMMANDS[command]
+        stats = self.measurements.statistics.get(command)
+        display = f"{value:g} {unit}" if value is not None else "brak prawidłowej ramki"
+        detail = ""
+        if stats:
+            low, high, total, count = stats
+            detail = f"\nMin {low:g} • Maks {high:g} • Średnia {total/count:g} {unit}"
+        self.output.text = f"{label}\n{display}{detail}"
+        self.set_status("Pomiar z adaptera" if command == "ATRV" else "Pomiar z ECU")
+        self.draw_graph()
+
+    def draw_graph(self, *_):
+        if not hasattr(self, "graph"):
+            return
+        graph = self.graph
+        graph.canvas.clear()
+        if not self.measurements or self.mode != "live":
+            return
+        command = self.selected_parameter()
+        samples = [(t, v) for t, pid, v in self.measurements.samples if pid == command][-90:]
+        if not samples:
+            return
+        x, y = graph.pos
+        width, height = graph.size
+        top = y + height * 0.76
+        start, end = samples[0][0], samples[-1][0]
+        low, high = min(v for _, v in samples), max(v for _, v in samples)
+        value = samples[-1][1]
+        scale = max(high - low, 0.0001)
+        points = [coordinate for t, v in samples
+                  for coordinate in (x + (t - start) / max(end - start, .001) * width,
+                                     y + (v - low) / scale * (top - y))]
+        with graph.canvas:
+            Color(.25, .34, .44, 1)
+            Line(points=(x, top, x + width, top), width=1.5)
+            Color(.28, .82, .72, 1)
+            Line(points=(x, top, x + (value-low) / scale * width, top), width=3)
+            if len(points) > 2:
+                Line(points=points, width=1.5)
+
+    def pause_live(self):
+        if self.live_event is not None:
+            self.live_event.cancel()
+            self.live_event = None
+
+    def toggle_live(self, *_):
+        if self.live_event is not None:
+            self.pause_live()
+            self.set_status("Pomiary wstrzymane")
+        elif not self.busy and self.console.transport is not None:
+            self.start_live()
+
+    def new_measurements(self, *_):
+        if not self.busy:
+            self.measurements = LiveMeasurements()
+            self.output.text = "Nowa sesja pomiarowa"
+            self.draw_graph()
+
+    def current_report(self):
+        if self.mode == "live":
+            if self.measurements and self.measurements.samples:
+                return diagnostic_report(self.TITLES["live"], self.output.text,
+                                         self.console.protocol, self.measurements)
+            return None
+        if self.last_report is not None and self.last_report["title"] == self.TITLES[self.mode]:
+            return self.last_report
+        return None
+
+    def save_current(self, *_):
+        report = self.current_report()
+        if self.busy or report is None:
+            self.set_status("Brak zakończonego odczytu do zapisania")
+            return
+        try:
+            save_report(self.directory, report)
+        except OSError:
+            self.set_status("Nie udało się zapisać sesji")
+        else:
+            self.set_status("Sesja zapisana w historii diagnostyki")
+
+    def choose_export(self, *_):
+        report = self.current_report()
+        if self.busy or report is None:
+            self.set_status("Brak ukończonego odczytu do eksportu")
+            return
+        if platform != "android":
+            self.set_status("Eksport do wybranego pliku jest dostępny na Androidzie")
+            return
+        self.pause_live()
+        box = BoxLayout(orientation="vertical", padding=dp(10))
+        picker = Popup(title="Format raportu", content=box, size_hint=(0.8, 0.35))
+        def export(format):
+            picker.dismiss()
+            encoded = base64.b64encode(export_report(report, format).encode("utf-8")).decode("ascii")
+
+            def write(uri):
+                if self.prepare_bridge():
+                    self.work(lambda: self.bridge.writeDocument(uri, encoded),
+                              lambda _: self.set_status("Raport wyeksportowany"))
+
+            self.choose_document(write, "MAT-OBD2-raport." + format,
+                                 {"csv": "text/csv", "json": "application/json", "txt": "text/plain"}[format])
+        self.row(box, tuple((ext.upper(), lambda _, fmt=ext: export(fmt)) for ext in ("csv", "json", "txt")))
+        picker.open()
+
+    def execute(self, *_):
+        if self.busy:
+            return
+        if self.mode != "console" or self.console.transport is None:
+            self.set_status("Brak połączenia z adapterem")
+            return
+        command = self.entry.text
+        # Reject unsupported input on UI thread without dropping healthy transport.
+        from tools.elm_console import normalize, COMMANDS
+        try:
+            if normalize(command) not in COMMANDS:
+                raise ValueError("Polecenie spoza katalogu odczytu")
+        except ValueError as exc:
+            self.set_status(str(exc))
+            return
+        def done(row):
+            self.output.text = self.console.export()
+            self.output.cursor = (0, len(self.output.text.splitlines()) - 1)
+            self.set_status(row[0] + (" • ECU odpowiada" if self.console.ecu_responds else " • odpowiedź adaptera"))
+        self.work(lambda: self.console.execute(command), done, self.connection_lost)
+
+    def refresh(self, *_):
+        self.choices.clear_widgets()
+        for code, label, _unit in self.console.suggestions(self.entry.text):
+            mark = "* " if code in self.console.favorites else ""
+            button = Button(text=mark + code + "  " + label, size_hint_y=None, height=dp(40))
+            button.bind(on_release=lambda _button, c=code: setattr(self.entry, "text", c))
+            self.choices.add_widget(button)
+        for name, digest in self.library.search(self.entry.text):
+            self.choices.add_widget(Label(text="DDT • " + name + " [" + digest[:8] + "]",
+                                          size_hint_y=None, height=dp(42),
+                                          shorten=True, shorten_from="right"))
+
+    def favorite(self, *_):
+        if self.busy:
+            return
+        try:
+            self.console.toggle_favorite(self.entry.text)
+            self.refresh()
+        except ValueError as exc:
+            self.set_status(str(exc))
+
+    def copy_log(self, *_):
+        if not self.busy:
+            Clipboard.copy((self.last_error + '\n' if self.last_error else '') + self.console.export())
+            self.set_status("Skopiowano log")
+
+    def clear(self, *_):
+        if not self.busy:
+            self.console.history.clear()
+            self.last_error = ""
+            self.output.text = "Brak odpowiedzi adaptera"
+
+    def pick_definition(self, *_):
+        def read(uri):
+            if not self.prepare_bridge():
+                return
+
+            def loaded(_):
+                self.output.text = self.library.describe(self.offline_report, self.offline_synthetic)
+                self.set_status("Definicja zapisana lokalnie")
+                self.refresh()
+
+            self.work(lambda: self.library.import_file(base64.b64decode(
+                str(self.bridge.readDocument(uri)), validate=True)), loaded)
+
+        self.choose_document(read)
+
+    def pick_pyren_log(self, *_):
+        def read(uri):
+            if not self.prepare_bridge():
+                return
+
+            def parse():
+                payload = base64.b64decode(str(self.bridge.readDocument(uri)), validate=True)
+                return imported_identity_text(audit_log(payload.decode("utf-8-sig")))
+
+            def done(text):
+                self.output.text = text
+                self.set_status("Analiza logu offline")
+
+            self.work(parse, done)
+
+        self.choose_document(read)
+
+    def choose_document(self, action, filename=None, mime="*/*"):
+        if self.busy or self.file_callback is not None or platform != "android":
+            return
+        from android import activity
+        from jnius import autoclass
+        from android.runnable import run_on_ui_thread
+        code = 4027
+
+        def result(request, status, data):
+            if request != code:
+                return
+            activity.unbind(on_activity_result=result)
+            self.file_callback = None
+            if status == -1 and data is not None and data.getData() is not None:
+                uri = str(data.getData().toString())
+                Clock.schedule_once(lambda _: action(uri), 0)
+
+        def cancel_picker():
+            activity.unbind(on_activity_result=result)
+            self.file_callback = None
+            self.set_status("Nie można otworzyć wyboru pliku")
+
+        @run_on_ui_thread
+        def launch():
+            try:
+                Intent = autoclass("android.content.Intent")
+                intent = Intent(Intent.ACTION_CREATE_DOCUMENT if filename else Intent.ACTION_OPEN_DOCUMENT)
+                intent.addCategory(Intent.CATEGORY_OPENABLE)
+                intent.setType(mime)
+                if filename:
+                    intent.putExtra(Intent.EXTRA_TITLE, filename)
+                autoclass("org.kivy.android.PythonActivity").mActivity.startActivityForResult(intent, code)
+            except Exception:
+                Clock.schedule_once(lambda _: cancel_picker(), 0)
+
+        self.file_callback = result
+        activity.bind(on_activity_result=result)
+        launch()
+
+    def close(self, *_):
+        if self.busy or self.file_callback is not None:
+            self.set_status("Poczekaj na zakończenie operacji")
+            return
+        self.pause_live()
+        self.pending_action = None
+        self.reconnecting = False
+        if self.reconnect_event is not None:
+            self.reconnect_event.cancel()
+        self.visible = False
+        self.popup.dismiss()
+
+    def stop(self):
+        self.pause_live()
+        if self.bridge is not None:
+            Thread(target=self.bridge.close, daemon=True).start()

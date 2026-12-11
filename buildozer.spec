@@ -4,18 +4,25 @@ package.name = matobd2
 package.domain = org.matdiagnostic
 source.dir = .
 source.include_exts = py,json
-source.exclude_dirs = tests,smoke,docs,bin,.git,.github,.buildozer,__pycache__
-version = 0.1.5
+source.exclude_dirs = tests,smoke,docs,bin,demo,android_src,.git,.github,.buildozer,__pycache__
+source.exclude_patterns = tools/virtual_ecu/*,tools/virtual_ecu/**
+version = 0.1.14
 requirements = python3,kivy==2.3.1,pyjnius,chardet==5.2.0
 orientation = portrait
 fullscreen = 0
 android.api = 36
+android.skip_update = True
 android.minapi = 28
 android.ndk_api = 28
 android.ndk = 28c
 android.archs = arm64-v8a
 android.accept_sdk_license = True
 android.allow_backup = False
+android.permissions = BLUETOOTH, BLUETOOTH_CONNECT
+android.add_src = android_src
+android.gradle_dependencies = com.github.mik3y:usb-serial-for-android:3.8.1
+android.add_gradle_repositories = maven { url 'https://jitpack.io' }
+android.enable_androidx = True
 p4a.branch = v2026.05.09
 p4a.bootstrap = sdl2
 

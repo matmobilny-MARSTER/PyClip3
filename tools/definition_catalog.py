@@ -1,0 +1,149 @@
+"""Local definition discovery; metadata is never executed as ECU commands."""
+import hashlib
+import json
+from pathlib import Path
+import xml.etree.ElementTree as ET
+from tools.clio_catalog_link import decode_catalog, link_text
+from tools.clio_clip_bundle import import_bundle, candidate_faults
+from tools.clio_db_catalog import catalog_text
+from tools.clio_live_identity import recorded_modules_text
+from tools.clio_dtc_import import decode_index, index_text
+from tools.clio_storage import decode_session, write_atomic
+
+MAX_BYTES = 4 * 1024 * 1024
+MAX_NAMES = 2000
+
+def local(tag):
+    return tag.rsplit("}", 1)[-1]
+
+def import_ddt(raw):
+    if not isinstance(raw, bytes) or len(raw) > MAX_BYTES:
+        raise ValueError("Definicja musi mieć do 4 MiB")
+    # Disallow DTD and entities before parsing, including UTF-16 variants.
+    probe = raw.replace(b"\x00", b"").upper()
+    if b"<!DOCTYPE" in probe or b"<!ENTITY" in probe:
+        raise ValueError("Niedozwolony DTD lub encje")
+    try:
+        root = ET.fromstring(raw)
+    except ET.ParseError as exc:
+        raise ValueError("Nieprawidłowy XML") from exc
+    groups = [n for n in root.iter() if local(n.tag) == "Requests"]
+    if not groups:
+        raise ValueError("Nie rozpoznano sekcji Requests DDT; format CLIP wymaga osobnego importera")
+    names = set()
+    for group in groups:
+        for node in group:
+            if local(node.tag) != "Request":
+                continue
+            name = node.attrib.get("Name", "").strip()
+            if name and len(name) <= 160 and not any(ord(c) < 32 for c in name):
+                names.add(name)
+            if len(names) > MAX_NAMES:
+                raise ValueError("Zbyt wiele definicji")
+    if not names:
+        raise ValueError("Brak nazw żądań w definicji DDT")
+    return {"source": "DDT XML", "sha256": hashlib.sha256(raw).hexdigest(),
+            "names": sorted(names, key=str.casefold)}
+
+def suggestions(catalog, query):
+    needle = query.strip().casefold()
+    return [name for name in catalog.get("names", []) if needle in name.casefold()][:100]
+
+class DefinitionLibrary:
+    """Bounded multi-profile catalogue, deduplicated by source hash."""
+    def __init__(self, directory=None):
+        self.catalogs = {}
+        self.max_profiles = 128
+        self.max_names = 50000
+        self.folder = Path(directory) / "definitions" if directory is not None else None
+        self.x65 = self.clip = self.ddt_codes = None
+        if self.folder:
+            self.restore()
+
+    def restore(self):
+        for path in sorted(self.folder.glob("[0-9a-f]*.json")):
+            if len(path.stem) != 64 or len(self.catalogs) >= self.max_profiles:
+                continue
+            try:
+                raw = self.read(path)
+                row = json.loads(raw)
+                names = row["names"]
+                if (row["sha256"] == path.stem and isinstance(names, list)
+                        and len(names) <= MAX_NAMES and self.count + len(names) <= self.max_names
+                        and all(isinstance(n, str) and 1 <= len(n) <= 160 for n in names)):
+                    self.catalogs[path.stem] = row
+            except (OSError, ValueError, TypeError, KeyError, RecursionError):
+                continue
+        for attribute, parser in (("x65", decode_catalog), ("clip", import_bundle),
+                                  ("ddt_codes", decode_index)):
+            try:
+                setattr(self, attribute, parser(self.read(self.folder / (attribute + ".json"))))
+            except (OSError, ValueError, TypeError, KeyError, RecursionError):
+                continue
+
+    @staticmethod
+    def read(path):
+        with path.open("rb") as stream:
+            raw = stream.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            raise ValueError("Definicja musi mieć do 4 MiB")
+        return raw.decode("utf-8")
+
+    def import_file(self, raw):
+        if raw.lstrip().startswith((b"{", b"\xef\xbb\xbf{")):
+            text = raw.decode("utf-8-sig")
+            root = decode_session(text)
+            if root.get("platform") == "X65":
+                field, data = "x65", decode_catalog(text)
+            elif root.get("code_domain") == "ddt_raw_decimal":
+                field, data = "ddt_codes", decode_index(text)
+            else:
+                field, data = "clip", import_bundle(text)
+            if self.folder:
+                write_atomic(self.folder / (field + ".json"), text)
+            setattr(self, field, data)
+            return True
+        return self.add(raw)
+
+    def describe(self, report=None, synthetic=False):
+        result = [catalog_text(), recorded_modules_text(),
+                  f"Profile XML w urządzeniu: {len(self.catalogs)} • nazw: {self.count}"]
+        if self.x65 is not None:
+            result.append(link_text(report, self.x65, synthetic))
+        if self.ddt_codes is not None:
+            result.append(index_text(self.ddt_codes, "", report, self.x65, synthetic))
+        if self.clip is not None:
+            labels = candidate_faults(self.clip, report, synthetic)
+            result.append("CLIP ABS • lokalny pakiet kandydatów DF"
+                          + ("\n" + "\n".join(f"{r['code']} • {r['label']}" for r in labels)
+                             if labels else "\nBrak jednoznacznego powiązania z zapisanym raportem."))
+        return "\n\n".join(result)
+
+    def add(self, raw):
+        catalog = import_ddt(raw)
+        digest = catalog["sha256"]
+        if digest in self.catalogs:
+            return False
+        if len(self.catalogs) >= self.max_profiles:
+            raise ValueError("Osiągnięto limit definicji")
+        if sum(len(c["names"]) for c in self.catalogs.values()) + len(catalog["names"]) > self.max_names:
+            raise ValueError("Osiągnięto limit nazw")
+        if self.folder:
+            write_atomic(self.folder / (digest + ".json"), json.dumps(catalog, ensure_ascii=False))
+        self.catalogs[digest] = catalog
+        return True
+
+    def search(self, query="", limit=100):
+        needle = query.strip().casefold()
+        result = []
+        for digest, catalog in tuple(self.catalogs.items()):
+            for name in catalog["names"]:
+                if needle in name.casefold():
+                    result.append((name, digest))
+                    if len(result) >= limit:
+                        return result
+        return result
+
+    @property
+    def count(self):
+        return sum(len(c["names"]) for c in self.catalogs.values())

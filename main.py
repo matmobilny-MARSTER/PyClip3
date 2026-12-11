@@ -1,7 +1,8 @@
-"""MAT OBD2 offline preview. No Bluetooth or vehicle control."""
+"""MAT OBD2 application entry point."""
 import json
-from pathlib import Path
 from kivy.app import App
+from kivy.core.window import Window
+from kivy.uix.gridlayout import GridLayout
 from kivy.metrics import dp
 from kivy.uix.boxlayout import BoxLayout
 from kivy.uix.button import Button
@@ -14,58 +15,147 @@ from tools.clio_view import sections
 from tools.clio_storage import decode_session, save_last, load_last
 from tools.elm_view import describe_capture
 from tools.clio_compare import comparison_text
+from tools.clio_uch_inventory import build_inventory
+from tools.diagnostic_sessions import recent_reports
+from tools.live_console_ui import ConsoleView
 
 class MatObdApp(App):
     title = "MAT OBD2"
 
     def build(self):
+        Window.clearcolor = (.055, .085, .12, 1)
         self.views = {}
         self.current_session = None
-        root = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
-        root.add_widget(Label(text="MAT OBD2 • Clio II 2003 1.2 16V",
-                              size_hint_y=None, height=dp(44)))
-        self.status = Label(text="Tryb offline • brak połączenia z pojazdem",
-                            size_hint_y=None, height=dp(48))
-        self.status.bind(size=lambda w, s: setattr(w, "text_size", (s[0], None)))
-        root.add_widget(self.status)
-        self.entry = TextInput(hint_text="Wklej JSON sesji diagnostycznej",
-                               multiline=True, size_hint_y=None, height=dp(100))
-        root.add_widget(self.entry)
-        load = Button(text="Analizuj zapisany raport", size_hint_y=None, height=dp(44))
-        load.bind(on_release=self.load_report)
-        root.add_widget(load)
-        demo = Button(text="Tryb demonstracyjny (symulacja)", size_hint_y=None, height=dp(44))
-        demo.bind(on_release=self.load_demo)
-        root.add_widget(demo)
-        storage = BoxLayout(size_hint_y=None, height=dp(44), spacing=dp(4))
-        save = Button(text="Zapisz lokalnie")
-        save.bind(on_release=self.save_session)
-        restore = Button(text="Ostatni raport")
-        restore.bind(on_release=self.restore_session)
-        storage.add_widget(save)
-        storage.add_widget(restore)
-        compare = Button(text="Porównaj")
-        compare.bind(on_release=self.compare_saved)
-        storage.add_widget(compare)
-        root.add_widget(storage)
-        for names in (("Sterowniki", "Parametry", "Usterki"), ("UCH", "Historia", "ELM327")):
-            bar = BoxLayout(size_hint_y=None, height=dp(46), spacing=dp(4))
-            for name in names:
-                button = Button(text=name)
-                if name == "ELM327":
-                    button.bind(on_release=self.open_elm)
-                else:
-                    button.bind(on_release=lambda _button, n=name: self.show(n))
-                bar.add_widget(button)
-            root.add_widget(bar)
-        scroll = self.scroll = ScrollView()
-        self.body = Label(text="Brak danych. Wczytaj zapis sesji.",
-                          size_hint_y=None, halign="left", valign="top")
-        self.body.bind(width=lambda w, value: setattr(w, "text_size", (value, None)))
-        self.body.bind(texture_size=lambda w, value: setattr(w, "height", value[1]+dp(24)))
-        scroll.add_widget(self.body)
+        self.current_report = None
+        self.live = ConsoleView(self.user_data_dir)
+        root = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(10))
+        title = Label(text="MAT OBD2", font_size="29sp", bold=True,
+                      size_hint_y=None, height=dp(56), halign="left")
+        title.bind(width=lambda w, value: setattr(w, "text_size", (value, None)))
+        root.add_widget(title)
+        vehicle = Label(text="Renault Clio II • X65 / BB0W • 2003",
+                        color=(.68, .77, .87, 1), size_hint_y=None, height=dp(25))
+        root.add_widget(vehicle)
+        scroll = ScrollView(do_scroll_x=False)
+        grid = GridLayout(cols=2, spacing=dp(8), size_hint_y=None, padding=(0, dp(12), 0, dp(8)))
+        grid.bind(minimum_height=grid.setter("height"))
+        grid.bind(width=lambda widget, width: setattr(widget, "cols", 1 if width < dp(300) else 2))
+        for mode in ("connect", "full", "faults", "live", "modules", "identity"):
+            self.home_button(grid, ConsoleView.TITLES[mode],
+                             lambda _, action=mode: self.live.open(action), mode in ("connect", "full"))
+        self.home_button(grid, "Odczyt konfiguracji wyposażenia", self.show_equipment)
+        self.home_button(grid, "Historia diagnostyki", self.show_history)
+        for mode in ("console", "definitions"):
+            self.home_button(grid, ConsoleView.TITLES[mode],
+                             lambda _, action=mode: self.open_live(action))
+        self.home_button(grid, "Ustawienia aplikacji", self.show_settings)
+        scroll.add_widget(grid)
         root.add_widget(scroll)
         return root
+
+    def open_live(self, action):
+        self.live.offline_report = self.current_report
+        self.live.offline_synthetic = bool(self.current_session and self.current_session.get("synthetic"))
+        self.live.open(action)
+
+    @staticmethod
+    def home_button(parent, title, action, primary=False):
+        button = Button(text=title, halign="center", valign="middle", font_size="15sp",
+                        background_normal="", background_down="",
+                        background_color=(.08, .43, .43, 1) if primary else (.12, .19, .27, 1),
+                        size_hint_y=None, height=dp(72))
+        button.bind(size=lambda w, s: setattr(w, "text_size", (s[0] - dp(16), s[1])))
+        button.bind(on_release=action)
+        parent.add_widget(button)
+
+    def popup_panel(self, title):
+        panel = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
+        popup = Popup(title=title, content=panel, size_hint=(.96, .91))
+        return panel, popup
+
+    def show_equipment(self, *_):
+        panel, popup = self.popup_panel("Konfiguracja wyposażenia • UCH")
+        observations = self.views.get("UCH", [])
+        if observations:
+            text = "Zapisany raport\n\n" + "\n\n".join(observations)
+        else:
+            features = build_inventory({"schema_version": 1, "scan_state": "unsupported",
+                                        "observations": []})["features"]
+            text = "Brak zweryfikowanego odczytu UCH.\n\n" + "\n".join(
+                f"{item['label']} • stan nieznany" for item in features)
+        panel.add_widget(TextInput(text=text, readonly=True))
+        ConsoleView.row(panel, (("Zamknij", popup.dismiss),))
+        popup.open()
+
+    def show_history(self, *_):
+        panel, popup = self.popup_panel("Historia diagnostyki")
+        reports = list(recent_reports(self.user_data_dir))
+        select = Label(text="Wybierz zapis sesji" if reports else "Brak zapisanych sesji",
+                       size_hint_y=None, height=dp(42))
+        panel.add_widget(select)
+        output = TextInput(readonly=True)
+        if reports:
+            from kivy.uix.spinner import Spinner
+            labels = {f"{i + 1}  {r['created_utc']}  {r['title']}": r for i, r in enumerate(reports)}
+            chooser = Spinner(text=next(iter(labels)), values=tuple(labels),
+                              size_hint_y=None, height=dp(46))
+            output.text = reports[0]["summary"]
+            chooser.bind(text=lambda _, key: setattr(output, "text", labels[key]["summary"]))
+            panel.add_widget(chooser)
+        panel.add_widget(output)
+
+        def open_import(*_):
+            popup.dismiss()
+            self.open_offline_reports()
+        ConsoleView.row(panel, (("Raporty offline", open_import), ("Zamknij", popup.dismiss)))
+        popup.open()
+
+    def show_settings(self, *_):
+        panel, popup = self.popup_panel("Ustawienia aplikacji")
+        from kivy.uix.switch import Switch
+        row = BoxLayout(size_hint_y=None, height=dp(52))
+        row.add_widget(Label(text="Łącz ponownie z ostatnim adapterem"))
+        option = Switch(active=self.live.preferences.get("reconnect", True), size_hint_x=.2)
+        option.bind(active=lambda _, value: self.live.set_auto_reconnect(value))
+        row.add_widget(option)
+        panel.add_widget(row)
+        from kivy.uix.widget import Widget
+        panel.add_widget(Widget())
+        ConsoleView.row(panel, (("Analiza logu ELM", self.open_elm), ("Zamknij", popup.dismiss)))
+        popup.open()
+
+    def open_offline_reports(self, *_):
+        panel, popup = self.popup_panel("Raporty offline")
+        self.status = Label(text="Otwórz wcześniej zapisany raport lub wklej JSON",
+                            size_hint_y=None, height=dp(46))
+        panel.add_widget(self.status)
+        self.entry = TextInput(hint_text="JSON raportu", multiline=True,
+                               size_hint_y=None, height=dp(95))
+        panel.add_widget(self.entry)
+        ConsoleView.row(panel, (("Analizuj", self.load_report), ("Ostatni", self.restore_session),
+                                ("Zapisz", self.save_session), ("Porównaj", self.compare_saved)))
+        ConsoleView.row(panel, tuple((name, lambda _, section=name: self.show(section))
+                                     for name in ("Sterowniki", "Parametry", "Usterki", "UCH", "Historia")))
+        self.scroll = ScrollView()
+        self.body = Label(text="Brak danych", size_hint_y=None, halign="left", valign="top")
+        self.body.bind(width=lambda w, value: setattr(w, "text_size", (value, None)))
+        self.body.bind(texture_size=lambda w, value: setattr(w, "height", value[1] + dp(24)))
+        self.scroll.add_widget(self.body)
+        panel.add_widget(self.scroll)
+        ConsoleView.row(panel, (("Zamknij", popup.dismiss),))
+        popup.open()
+
+    def on_pause(self):
+        self.live.pause_live()
+        return True
+
+    def on_resume(self):
+        if self.live.visible and self.live.mode == "live" and self.live.console.transport:
+            from kivy.clock import Clock
+            Clock.schedule_once(self.live.run_current, 0)
+
+    def on_stop(self):
+        self.live.stop()
 
     def open_elm(self, *_):
         panel = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
@@ -125,26 +215,16 @@ class MatObdApp(App):
             return
         self.load_report()
 
-    def load_demo(self, *_):
-        try:
-            path = Path(__file__).resolve().parent / "demo" / "clio_session.json"
-            self.entry.text = path.read_text(encoding="utf-8")
-        except OSError:
-            self.views = {}
-            self.current_session = None
-            self.status.text = "Brak pliku demonstracyjnego"
-            self.body.text = "Nie wczytano danych."
-            return
-        self.load_report()
-
     def load_report(self, *_):
         self.views = {}
         self.current_session = None
+        self.current_report = None
         self.body.text = "Brak danych."
         try:
             raw = decode_session(self.entry.text)
             report = build_report(raw, raw.get("previous_fault_inventory"))
             self.views = sections(report)
+            self.current_report = report
             self.current_session = raw
             self.status.text = ("SYMULACJA • dane fikcyjne, nie z samochodu" if raw.get("synthetic") is True
                                 else "Raport offline • dane z wprowadzonego zapisu")
