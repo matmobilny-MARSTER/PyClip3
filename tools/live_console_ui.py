@@ -20,7 +20,8 @@ from tools.elm_console import LiveConsole
 from tools.definition_catalog import DefinitionLibrary
 
 class ConsoleView:
-    def __init__(self):
+    def __init__(self, auto_scan=False):
+        self.auto_scan = auto_scan
         self.console = LiveConsole()
         self.bridge = None
         self.library = DefinitionLibrary()
@@ -29,6 +30,7 @@ class ConsoleView:
         self.file_callback = None
         self.last_error = ""
         self.read_button = None
+        self.scan_button = None
 
     def open(self):
         panel = BoxLayout(orientation="vertical", padding=dp(8), spacing=dp(4))
@@ -48,6 +50,8 @@ class ConsoleView:
         panel.add_widget(self.baud)
         self.row(panel, (("Lista urządzeń", self.list_devices),
                          ("Połącz", self.connect), ("Rozłącz", self.disconnect)))
+        self.scan_button = self.row(panel, (("Odczytaj błędy silnika", self.scan_faults),))[0]
+        self.scan_button.disabled = True
         self.entry = TextInput(hint_text="Polecenie / parametr / nazwa z DDT",
                                multiline=False, size_hint_y=None, height=dp(42))
         self.entry.bind(text=self.refresh, on_text_validate=self.execute)
@@ -224,9 +228,12 @@ class ConsoleView:
             self.console.transport = self.bridge
             self.kind.disabled = self.devices.disabled = self.baud.disabled = True
             self.read_button.disabled = False
+            self.scan_button.disabled = False
             self.last_error = ""
             self.set_status("Adapter odpowiada • ECU niepotwierdzone")
             self.output.text = "Identyfikacja adaptera:\n" + identity
+            if self.auto_scan:
+                self.scan_faults()
         def start():
             if self.prepare_bridge():
                 self.work(operation, ready)
@@ -237,6 +244,9 @@ class ConsoleView:
 
     def reset_connection(self):
         self.console.transport = None
+        self.console.protocol = None
+        self.console.ecu_responds = False
+        self.scan_button.disabled = True
         self.kind.disabled = self.devices.disabled = False
         self.baud.disabled = self.kind.text != "USB"
         self.read_button.disabled = True
@@ -252,6 +262,15 @@ class ConsoleView:
             self.reset_connection()
             self.set_status("Rozłączono")
         self.work(self.bridge.close, done, self.reset_connection)
+
+    def scan_faults(self, *_):
+        if self.busy or self.console.transport is None:
+            return
+        def done(summary):
+            self.output.text = summary
+            self.set_status("ECU odpowiada • tożsamość nieustalona" if self.console.ecu_responds
+                            else "Brak potwierdzenia ECU")
+        self.work(self.console.scan_faults, done, self.reset_connection)
 
     def execute(self, *_):
         if self.busy:
@@ -271,7 +290,7 @@ class ConsoleView:
         def done(row):
             self.output.text = self.console.export()
             self.output.cursor = (0, len(self.output.text.splitlines()) - 1)
-            self.set_status(row[0] + " • odpowiedź adaptera")
+            self.set_status(row[0] + (" • ECU odpowiada" if self.console.ecu_responds else " • odpowiedź adaptera"))
         self.work(lambda: self.console.execute(command), done, self.reset_connection)
 
     def refresh(self, *_):
@@ -297,7 +316,7 @@ class ConsoleView:
 
     def copy_log(self, *_):
         if not self.busy:
-            Clipboard.copy(self.last_error + '\n' + self.console.export() if self.last_error else self.output.text + '\n' + self.console.export())
+            Clipboard.copy((self.last_error + '\n' if self.last_error else '') + self.console.export())
             self.set_status("Skopiowano log")
 
     def clear(self, *_):
