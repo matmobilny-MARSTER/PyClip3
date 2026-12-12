@@ -28,6 +28,7 @@ class DiagnosticFlowTests(unittest.TestCase):
             "ATZ": "ATZ\r\rELM327 v1.5\r",
             **dict.fromkeys(INITIALIZE[1:], "OK\r"),
             "ATI": "ELM327 v1.5\r",
+            "STI": "?",
             "ATRV": "ATRV\r14.0V\r14.0V\r",
             "ATDPN": "ATDPN\r5\r",
             "0100": "0100\r41 00 BE 3E B8 11\r",
@@ -40,7 +41,7 @@ class DiagnosticFlowTests(unittest.TestCase):
 
     def test_initialization_and_captured_clio_values(self):
         self.assertEqual(self.console.attach(self.transport), "ELM327 v1.5")
-        self.assertEqual(self.transport.calls, [*INITIALIZE, "ATI", "0100", "ATDPN"])
+        self.assertEqual(self.transport.calls, [*INITIALIZE, "ATI", "STI", "0100", "ATDPN"])
         self.assertEqual(self.console.protocol_label(), "ISO 14230-4 KWP2000 (Fast Init)")
         self.assertEqual(self.console.sample("ATRV"), 14.0)
         self.replies["ATRV"] = "ATRV\r14.1V\r14.1V\r"
@@ -54,6 +55,22 @@ class DiagnosticFlowTests(unittest.TestCase):
         self.assertIn("Oczekujące: Usługa nieobsługiwana", result)
         self.assertIn("Obecne: status Renault wymaga", result)
         self.assertNotIn("04", self.transport.calls)
+
+    def test_adapter_profiles_require_reported_command_capabilities(self):
+        self.replies.update(STI="vLinker MC v2.2.92", STDI="vLinker MC r1.0")
+        self.console.attach(self.transport, "Paired vLinker MC", "Bluetooth")
+        self.assertEqual(self.console.profile.name, "vLinker MC Bluetooth Classic")
+        self.assertEqual(set(self.console.evidence), {"STI", "STDI"})
+        self.console.restore_obd()
+        self.assertEqual(set(self.console.evidence), {"STI", "STDI"})
+        self.console.detach()
+        self.assertEqual(self.console.evidence, {})
+        self.console.attach(self.transport, "", "USB")
+        self.assertEqual(self.console.profile.name, "ELM327")
+        self.replies["STI"] = "?"
+        self.console.attach(self.transport, "Paired vLinker MC", "Bluetooth")
+        self.assertEqual(self.console.profile.name, "ELM327")
+        self.assertEqual(self.console.execute("STI")[3], "Polecenie nieobsługiwane")
 
     def test_adapter_without_communication_and_disconnect_recovery(self):
         self.replies["0100"] = "UNABLE TO CONNECT"

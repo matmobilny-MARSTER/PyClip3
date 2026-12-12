@@ -39,7 +39,25 @@ class RenaultResponseError(ValueError):
         self.nrc = nrc
 
 
-def positive_response(command, response, prefix):
+def kwp_payload(frame, address):
+    """Validate a physically addressed ISO 14230 frame shown by ELM ATH1."""
+    if len(frame) < 5 or frame[0] & 0xC0 != 0x80:
+        raise RenaultResponseError("Brak fizycznego nagłówka KWP")
+    if frame[1:3] != bytes((0xF1, int(address, 16))):
+        raise RenaultResponseError("Odpowiedź KWP pochodzi z innego adresu")
+    length = frame[0] & 0x3F
+    start = 3
+    if not length:
+        length = frame[3]
+        start += 1
+    if not length or len(frame) != start + length + 1:
+        raise RenaultResponseError("Nieprawidłowa długość ramki KWP")
+    if sum(frame[:-1]) & 0xFF != frame[-1]:
+        raise RenaultResponseError("Błędna suma kontrolna KWP")
+    return frame[start:-1]
+
+
+def positive_response(command, response, prefix, address=None):
     lines = response_lines(command, response)
     if not lines or [line.upper() for line in lines] == ["NO DATA"]:
         raise RenaultResponseError("Brak odpowiedzi ECU")
@@ -51,6 +69,8 @@ def positive_response(command, response, prefix):
         frame = payload_bytes(line)
         if not frame:
             raise RenaultResponseError("Niekompletna odpowiedź ECU")
+        if address is not None:
+            frame = kwp_payload(frame, address)
         if frame.startswith(bytes((0x7F, int(command[:2], 16)))) and len(frame) == 3:
             match = frame[2]
             if match == 0x78 and not accepted:
@@ -117,9 +137,16 @@ class RenaultDiagnostics:
         self.frames = []
 
     def request(self, command, address, prefix):
-        response = self.console._query(command)
-        self.frames.append({"address": address, "request": command, "response": response})
-        return positive_response(command, response, bytes.fromhex(prefix))
+        expected = bytes.fromhex(prefix)
+        read = command.startswith(("21", "22")) or command == "17FF00"
+        for attempt in range(2 if read else 1):
+            response = self.console._query(command)
+            self.frames.append({"address": address, "request": command, "response": response})
+            try:
+                return positive_response(command, response, expected, address)
+            except RenaultResponseError as exc:
+                if exc.nrc != 0x21 or not read or attempt:
+                    raise
 
     def configure(self, command, expected=("OK",)):
         response = self.console._query(command)
@@ -142,12 +169,12 @@ class RenaultDiagnostics:
                 # Reset headed addressing even on decode errors or partial scans.
                 transport = self.console.transport
                 if transport:
-                    self.console.attach(transport)
+                    self.console.restore_obd()
 
     def start_iso(self, address, fast):
         self.configure("ATPC")
         for cmd in ("ATSP5" if fast else "ATSP4", "ATSH81" + address + "F1",
-                    "ATIB10", "ATSTFA", "ATAT0"):
+                    "ATH1", "ATIB10", "ATSTFA", "ATAT0"):
             self.configure(cmd)
         if not fast:
             self.configure("ATIIA" + address)
@@ -160,7 +187,7 @@ class RenaultDiagnostics:
         session = SESSIONS.get(address)
         if session:
             try:
-                self.request(session, address, "50")
+                self.request(session, address, "50" + session[2:])
             except RenaultResponseError as exc:
                 if exc.nrc is not None and exc.nrc not in SESSION_REJECTED:
                     raise

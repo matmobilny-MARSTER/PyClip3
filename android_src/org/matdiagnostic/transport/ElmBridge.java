@@ -38,8 +38,8 @@ public final class ElmBridge {
     private OutputStream output;
     private static final UUID SPP = UUID.fromString("00001101-0000-1000-8000-00805f9b34fb");
     private static final Set<String> ALLOWED = new java.util.HashSet<>(
-        java.util.Arrays.asList("ATI", "STI", "ATRV", "ATDP", "ATDPN",
-            "ATZ", "ATE0", "ATL0", "ATH0", "ATSP0", "03", "07", "0900", "0902", "0904",
+        java.util.Arrays.asList("ATI", "STI", "STIX", "STDI", "STMFR", "ATRV", "ATDP", "ATDPN",
+            "ATZ", "ATE0", "ATL0", "ATH0", "ATH1", "ATSP0", "03", "07", "0900", "0902", "0904",
             "ATPC", "ATSP5", "ATSP4", "ATIB10", "ATSTFA", "ATAT0", "ATFI", "ATSI", "81", "10C0", "10A0", "17FF00"));
     private static final ScheduledExecutorService CONNECT_TIMER =
         Executors.newSingleThreadScheduledExecutor(r -> {
@@ -154,7 +154,7 @@ public final class ElmBridge {
                 && !command.matches("(ATSH81(7A|01|26|2C|04|51|29)F1|ATIIA(7A|01|26|2C|04|51|29))")))
             throw new IOException("Niedozwolone polecenie diagnostyczne");
         if (socket == null && port == null) throw new IOException("Brak połączenia z adapterem");
-        boolean vehicleQuery = !command.startsWith("AT") && !command.equals("STI");
+        boolean vehicleQuery = !command.startsWith("AT") && !command.startsWith("ST");
         if (vehicleQuery) {
             long delay = nextVehicleQuery - android.os.SystemClock.elapsedRealtime();
             if (delay > 0) Thread.sleep(delay);

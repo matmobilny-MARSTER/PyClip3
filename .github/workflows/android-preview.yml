@@ -143,22 +143,20 @@ jobs:
       - name: Android Lint
         run: |
           set -euo pipefail
+          lint_dir="$RUNNER_TEMP/mat-lint"
+          mkdir -p "$lint_dir"
           gradle=$(find .buildozer/android/platform -type f -path '*/dists/matobd2/gradlew' -print -quit)
           test -n "$gradle"
           cd "$(dirname "$gradle")"
           status=0
-          ./gradlew lintDebug --no-daemon || status=$?
-          report=$(find build -type f -name lint-results-debug.txt -print -quit)
-          if [ -f "$report" ]; then
-            cp "$report" "$RUNNER_TEMP/mat-lint-results.txt"
-            if [ "$status" -ne 0 ]; then
-              grep 'Error:' "$report" | head -n 55 || true
-            fi
-          fi
+          bash ./gradlew lintDebug --no-daemon --console=plain 2>&1 | tee "$lint_dir/gradle-lint.log" || status=$?
+          while IFS= read -r -d '' report; do
+            cp "$report" "$lint_dir/"
+          done < <(find build -type f -name 'lint-results-*' -print0)
           exit "$status"
       - uses: actions/upload-artifact@v4
         if: always() && !cancelled()
         with:
           name: MAT-OBD2-lint-${{ github.run_id }}
-          path: ${{ runner.temp }}/mat-lint-results.txt
+          path: ${{ runner.temp }}/mat-lint/
           retention-days: 14

@@ -24,6 +24,21 @@ class LiveMeasurements:
         minimum, maximum, total, count = self.statistics.get(command, (value, value, 0, 0))
         self.statistics[command] = (min(minimum, value), max(maximum, value), total + value, count + 1)
 
+    @staticmethod
+    def poll_delay(minimum, previous, latency, valid):
+        if not valid:
+            return min(4.0, max(minimum, previous * 1.6))
+        return min(4.0, max(minimum, latency * 1.5, previous * .8))
+
+    def timelines(self, commands, start):
+        rows = {command: deque(maxlen=150) for command in commands}
+        for elapsed, command, value in reversed(self.samples):
+            if elapsed < start:
+                break
+            if command in rows and len(rows[command]) < rows[command].maxlen:
+                rows[command].appendleft((elapsed, value))
+        return rows
+
     def report(self):
         return {
             "samples": list(self.samples),

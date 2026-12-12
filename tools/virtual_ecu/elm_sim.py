@@ -22,6 +22,24 @@ PROFILES = {
     "driving": Profile(2400, 50, 90, "43 00 00"),
     "fault": Profile(800, 0, 95, "43 01 30 00 00"),
 }
+
+def kwp_frames(response, address):
+    """Wrap synthetic payloads as physical ISO 14230 frames for ATH1 tests."""
+    frames = []
+    for line in response.split("\r"):
+        if not re.fullmatch(r"(?:[0-9A-F]{2} ?)+", line):
+            frames.append(line)
+            continue
+        payload = bytes.fromhex(line)
+        length = len(payload)
+        header = bytes((0x80 | (length if length < 64 else 0), 0xF1, int(address, 16)))
+        if length >= 64:
+            header += bytes((length,))
+        frame = header + payload
+        frames.append((frame + bytes((sum(frame) & 0xFF,))).hex(" ").upper())
+    return "\r".join(frames)
+
+
 class ElmSession:
     def __init__(self, scenario="idle", replay=None, kwp=None):
         self.profile = PROFILES.get(scenario, PROFILES["idle"])
@@ -57,7 +75,9 @@ class ElmSession:
         if re.fullmatch(r"81|10C0|10A0|17FF00|21[0-9A-F]{2}|22[0-9A-F]{4}", command):
             if not self.started:
                 return "NO DATA"
-            return self.kwp[self.address].get(command, {"81": "C1", "10C0": "50 C0", "10A0": "50 A0"}.get(command, "NO DATA"))
+            response = self.kwp[self.address].get(
+                command, {"81": "C1", "10C0": "50 C0", "10A0": "50 A0"}.get(command, "NO DATA"))
+            return kwp_frames(response, self.address) if self.headers else response
         return None
 
     def reply(self, raw):

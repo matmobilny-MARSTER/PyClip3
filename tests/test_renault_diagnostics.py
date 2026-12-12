@@ -7,7 +7,7 @@ from zipfile import ZipFile
 from tools.definition_index import DefinitionIndex
 from tools.elm_console import LiveConsole, decode
 from tools.renault_diagnostics import RenaultDiagnostics, RenaultResponseError, positive_response, uch_feature_rows
-from tools.virtual_ecu.elm_sim import ElmSession
+from tools.virtual_ecu.elm_sim import ElmSession, kwp_frames
 from tools.virtual_ecu.replay import Replay
 
 # Synthetic transport fixture. It models the STD_A layout and a two-byte UCH
@@ -31,15 +31,24 @@ IDENTIFICATION = "61 80 82 00 23 40 45 04 43 39 46 00 00 00 00 00 00 04 00 07 00
 class ScriptedAdapter:
     def __init__(self, changes=None):
         self.commands = []
+        self.address = None
+        self.headers = False
         self.responses = {"ATZ": "ELM327 v1.5", "ATI": "ELM327 v1.5",
-                          "0100": "41 00 BE 3E B8 11", "ATDPN": "5", "ATFI": "BUS INIT: OK",
+                          "STI": "?", "0100": "41 00 BE 3E B8 11", "ATDPN": "5", "ATFI": "BUS INIT: OK",
                           "81": "C1", "10C0": "50 C0", "2180": IDENTIFICATION, "21D0": "61 D0 80 00"}
         self.responses.update(changes or {})
 
     def query(self, command):
         self.commands.append(command)
+        if command.startswith("ATSH"):
+            self.address = command[6:8]
+        if command in ("ATH0", "ATH1"):
+            self.headers = command == "ATH1"
         if command in self.responses:
-            return self.responses[command]
+            response = self.responses[command]
+            if self.headers and command in ("81", "10A0", "10C0", "2180", "21D0"):
+                return kwp_frames(response, self.address)
+            return response
         if command.startswith("AT"):
             return "OK"
         raise AssertionError(f"Unexpected vehicle request {command}")
@@ -115,6 +124,18 @@ class RenaultTests(unittest.TestCase):
         for frame in ("7F 21 78", "BUS ERROR", "61 80 03\r61 80 04", "61 01 000"):
             with self.assertRaises(RenaultResponseError):
                 positive_response("2180", frame, b"\x61\x80")
+
+    def test_long_frames_and_pending_use_the_same_verified_address(self):
+        diagnostic = b"\x61\x80" + bytes(range(100))
+        positive = kwp_frames(diagnostic.hex().upper(), "26")
+        pending = kwp_frames("7F 21 78", "26")
+        self.assertEqual(positive_response("2180", pending + "\r" + positive, b"\x61\x80", "26"),
+                         diagnostic)
+        for response in (positive[:-2], positive[:-2] + "00",
+                         kwp_frames(diagnostic.hex().upper(), "01"), diagnostic.hex()):
+            with self.subTest(response=response):
+                with self.assertRaises(RenaultResponseError):
+                    positive_response("2180", response, b"\x61\x80", "26")
 
     def test_elm_simulator_addressing_and_recorded_obd_sample(self):
         class Transport:

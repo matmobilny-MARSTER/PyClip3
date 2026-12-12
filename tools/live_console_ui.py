@@ -1,5 +1,6 @@
 """Kivy live console. Android transports are loaded only on Android."""
 from threading import Thread
+from time import monotonic
 from pathlib import Path
 from io import BytesIO
 import sqlite3
@@ -52,18 +53,28 @@ class ConsoleView:
         self.visible = False
         self.reconnecting = False
         self.reconnect_event = None
+        self.reconnect_attempt = 0
         self.file_callback = None
         self.last_error = ""
         self.last_report = None
         self.live_event = None
         self.measurements = None
         self.available_live = ()
+        self.live_pinned = []
+        self.live_last = {}
+        self.live_cursor = 0
+        self.live_period = 0.7
+        self.live_next = 0
         self.pending_action = None
         self.offline_report = None
         self.offline_synthetic = False
         self.kind = None
         self.mode = None
         self.preferences = self.load_preferences()
+        favorites = self.preferences.get("favorites")
+        if isinstance(favorites, list):
+            self.console.favorites.update(code for code in favorites
+                                          if isinstance(code, str) and code in COMMANDS)
 
     def initialize_definitions(self):
         try:
@@ -167,6 +178,7 @@ class ConsoleView:
         self.graph.bind(pos=self.draw_graph, size=self.draw_graph)
         if mode == "live":
             panel.add_widget(self.live_select)
+            self.pin_button = self.row(panel, (("Dodaj parametr do wykresu", self.pin_live),))[0]
             self.measurement_card = card_list()
             self.measurement_card.add_widget(card("Parametr OBD2", "Oczekuje na próbkę"))
             panel.add_widget(self.measurement_card)
@@ -328,7 +340,7 @@ class ConsoleView:
                 return
             self.work(lambda: list(self.bridge.pairedBluetooth()
                                   if kind == "Bluetooth" else self.bridge.usbDevices()),
-                      lambda values: self.show_devices(kind, values))
+                      lambda values: self.show_devices(kind, values), self.schedule_reconnect)
         if kind == "Bluetooth":
             self.bluetooth_permission(start)
         else:
@@ -353,6 +365,8 @@ class ConsoleView:
         self.set_status("Wybierz urządzenie lub naciśnij Połącz" if values else hint)
         if automatic and (self.pending_action is not None or self.reconnecting):
             self.connect()
+        elif self.reconnecting:
+            self.schedule_reconnect()
 
     @staticmethod
     def device_key(kind, value):
@@ -376,7 +390,7 @@ class ConsoleView:
                     self.bridge.connectBluetooth(identifier)
                 else:
                     self.bridge.connectUsb(int(identifier), baud)
-                return self.console.attach(self.bridge, value if kind == "Bluetooth" else "")
+                return self.console.attach(self.bridge, value if kind == "Bluetooth" else "", kind)
             except Exception:
                 self.bridge.close()
                 raise
@@ -387,15 +401,18 @@ class ConsoleView:
             self.set_connection_controls(True)
             self.last_error = ""
             self.reconnecting = False
+            self.reconnect_attempt = 0
             self.set_status("ECU odpowiada • " + self.console.protocol_label() if self.console.ecu_responds
                             else "ELM327 połączony • ECU nie odpowiedziało")
             self.output.text = "Adapter: " + identity + "\n" + self.console.adapter_description()
             self.run_current()
 
         def failed():
-            self.pending_action = None
-            self.reconnecting = False
             self.reset_connection()
+            if self.reconnecting:
+                self.schedule_reconnect()
+            else:
+                self.pending_action = None
 
         def start():
             if self.prepare_bridge():
@@ -417,7 +434,21 @@ class ConsoleView:
         if self.preferences.get("reconnect", True) and self.preferences.get("key"):
             self.pending_action = self.mode
             self.reconnecting = True
-            self.reconnect_event = Clock.schedule_once(self.list_devices, 2)
+            self.reconnect_attempt = 0
+            self.schedule_reconnect()
+
+    def schedule_reconnect(self):
+        if not self.reconnecting or not self.visible:
+            return
+        if self.reconnect_attempt >= 3:
+            self.pending_action = None
+            self.reconnecting = False
+            self.set_status("Nie udało się przywrócić połączenia po 3 próbach")
+            return
+        delay = 2 ** (self.reconnect_attempt + 1)
+        self.reconnect_attempt += 1
+        self.reconnect_event = Clock.schedule_once(self.list_devices, delay)
+        self.set_status(f"Ponowne połączenie za {delay} s • próba {self.reconnect_attempt}/3")
 
     def disconnect(self, *_):
         if self.busy:
@@ -716,51 +747,87 @@ class ConsoleView:
 
         def ready(commands):
             self.available_live = commands
+            self.live_pinned[:] = [cmd for cmd in self.live_pinned if cmd in commands]
             self.live_select.values = tuple(COMMANDS[cmd][1] for cmd in commands)
             if self.live_select.text not in self.live_select.values:
                 default = "010C" if "010C" in commands else "ATRV"
                 self.live_select.text = COMMANDS[default][1]
             if self.measurements is None:
                 self.measurements = LiveMeasurements()
-            self.live_event = Clock.schedule_interval(self.poll_live, 0.7)
-            self.set_status("Pomiary z ELM327 • co najmniej 700 ms między odczytami")
+            self.live_cursor = 0
+            self.live_period = self.console.profile.minimum_poll_seconds
+            self.live_next = monotonic()
+            self.live_event = Clock.schedule_interval(self.poll_live, 0.1)
+            self.set_status("Pomiary z adaptera • " + self.console.profile.name)
         self.work(discover, ready, self.connection_lost)
 
     def poll_live(self, *_):
-        if self.busy:
+        now = monotonic()
+        if self.busy or now < self.live_next:
             return
-        command = self.selected_parameter()
-        if command is None:
+        commands = self.live_commands()
+        if not commands:
             return
+        command = commands[self.live_cursor % len(commands)]
+        self.live_cursor += 1
 
         def done(value):
+            if self.live_event is None:
+                return
+            finished = monotonic()
+            self.live_period = self.measurements.poll_delay(
+                self.console.profile.minimum_poll_seconds, self.live_period, finished - now,
+                value is not None)
+            self.live_next = finished + self.live_period
+            self.live_last[command] = value
             if value is not None:
-                self.measurements.add(command, value)
-            self.show_measurement(command, value)
+                self.measurements.add(command, value, finished)
+            self.show_measurements()
         self.work(lambda: self.console.sample(command), done, self.connection_lost, quiet=True)
 
     def selected_parameter(self):
         return next((cmd for cmd in self.available_live
                      if COMMANDS[cmd][1] == self.live_select.text), None)
 
-    def switch_live_parameter(self, *_):
-        self.draw_graph()
+    def live_commands(self):
+        return tuple(dict.fromkeys(cmd for cmd in
+                                   (self.selected_parameter(), *self.live_pinned) if cmd))
 
-    def show_measurement(self, command, value):
-        _, label, unit = COMMANDS[command]
-        stats = self.measurements.statistics.get(command)
-        display = f"{value:g} {unit}" if value is not None else "brak prawidłowej ramki"
-        detail = ""
-        if stats:
-            low, high, total, count = stats
-            detail = f"\nMin {low:g} • Maks {high:g} • Średnia {total/count:g} {unit}"
-        self.output.text = f"{label}\n{display}{detail}"
-        self.measurement_card.clear_widgets()
-        self.measurement_card.add_widget(card(label, display + detail))
-        if value is None:
-            self.set_status("Brak bieżącej wartości")
+    def pin_live(self, *_):
+        command = self.selected_parameter()
+        if command is None:
+            return
+        if command in self.live_pinned:
+            self.live_pinned.remove(command)
+        elif len(self.live_pinned) < 3:
+            self.live_pinned.append(command)
         else:
-            self.set_status("Pomiar z adaptera" if command == "ATRV" else "Pomiar z ECU")
+            self.set_status("Możesz przypiąć maksymalnie trzy parametry")
+            return
+        self.switch_live_parameter()
+
+    def switch_live_parameter(self, *_):
+        button = getattr(self, "pin_button", None)
+        if button is not None:
+            pinned = self.selected_parameter() in self.live_pinned
+            button.text = "Odepnij parametr" if pinned else "Przypnij parametr"
+        if self.measurements:
+            self.show_measurements()
+
+    def show_measurements(self):
+        lines = []
+        self.measurement_card.clear_widgets()
+        for command in self.live_commands():
+            _, label, unit = COMMANDS[command]
+            stats = self.measurements.statistics.get(command)
+            value = self.live_last.get(command)
+            display = f"{value:g} {unit}" if value is not None else "brak bieżącej wartości"
+            if stats:
+                low, high, total, count = stats
+                display += f"\nMin {low:g} • Maks {high:g} • Średnia {total/count:g} {unit}"
+            lines.append(f"{label}\n{display}")
+            self.measurement_card.add_widget(card(label, display))
+        self.output.text = "\n\n".join(lines)
         self.draw_graph()
 
     def draw_graph(self, *_):
@@ -768,29 +835,37 @@ class ConsoleView:
             return
         graph = self.graph
         graph.canvas.clear()
-        if not self.measurements or self.mode != "live":
+        if not self.measurements or self.mode != "live" or not self.measurements.samples:
             return
-        command = self.selected_parameter()
-        samples = [(t, v) for t, pid, v in self.measurements.samples if pid == command][-90:]
-        if not samples:
+        commands = self.live_commands()
+        if not commands:
             return
         x, y = graph.pos
         width, height = graph.size
-        top = y + height * 0.76
-        start, end = samples[0][0], samples[-1][0]
-        low, high = min(v for _, v in samples), max(v for _, v in samples)
-        value = samples[-1][1]
-        scale = max(high - low, 0.0001)
-        points = [coordinate for t, v in samples
-                  for coordinate in (x + (t - start) / max(end - start, .001) * width,
-                                     y + (v - low) / scale * (top - y))]
+        end = self.measurements.samples[-1][0]
+        start = max(0, end - 120)
+        band = height / len(commands)
+        colors = ((.28, .82, .72), (.99, .70, .29), (.44, .68, 1), (.90, .61, .85))
+        timelines = self.measurements.timelines(commands, start)
         with graph.canvas:
-            Color(.25, .34, .44, 1)
-            Line(points=(x, top, x + width, top), width=1.5)
-            Color(.28, .82, .72, 1)
-            Line(points=(x, top, x + (value-low) / scale * width, top), width=3)
-            if len(points) > 2:
-                Line(points=points, width=1.5)
+            for index, (command, color) in enumerate(zip(commands, colors)):
+                bottom = y + height - (index + 1) * band
+                Color(.25, .34, .44, 1)
+                Line(points=(x, bottom, x + width, bottom), width=1)
+                samples = timelines[command]
+                if not samples:
+                    continue
+                low = min(value for _, value in samples)
+                high = max(value for _, value in samples)
+                points = [coordinate for elapsed, value in samples
+                          for coordinate in (
+                              x + (elapsed - start) / max(end - start, .001) * width,
+                              bottom + band * (.12 + .76 * ((value - low) / (high - low)
+                                                            if high > low else .5)))]
+                Color(*color, 1)
+                if len(points) > 2:
+                    Line(points=points, width=1.5)
+                Line(circle=(*points[-2:], 2.5), width=1.2)
 
     def pause_live(self):
         if self.live_event is not None:
@@ -807,6 +882,7 @@ class ConsoleView:
     def new_measurements(self, *_):
         if not self.busy:
             self.measurements = LiveMeasurements()
+            self.live_last.clear()
             self.output.text = "Nowa sesja pomiarowa"
             self.measurement_card.clear_widgets()
             self.measurement_card.add_widget(card("Parametr OBD2", "Oczekuje na próbkę"))
@@ -936,6 +1012,8 @@ class ConsoleView:
             return
         try:
             self.console.toggle_favorite(self.entry.text)
+            self.preferences["favorites"] = sorted(self.console.favorites)
+            self.save_preferences()
             self.refresh()
         except ValueError as exc:
             self.set_status(str(exc))
