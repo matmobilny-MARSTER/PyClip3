@@ -68,6 +68,7 @@ class RenaultTests(unittest.TestCase):
         self.assertTrue(console.ecu_responds)
         self.assertEqual(progress, ["1/1 • UCH"])
         self.assertNotIn("3BD0FF", adapter.commands)
+        self.assertNotIn("10C0", adapter.commands)
         self.assertEqual(engine.frames[0]["address"], "26")
         return row
 
@@ -86,6 +87,15 @@ class RenaultTests(unittest.TestCase):
                             "21D0": None})
         self.assertNotIn("plans", row)
         self.assertEqual(row["values"], [])
+
+    def test_power_steering_uses_its_own_diagnostic_session(self):
+        adapter = ScriptedAdapter({"10A0": "50 A0"})
+        console = LiveConsole()
+        console.attach(adapter)
+        engine = RenaultDiagnostics(console, self.index)
+        engine.scan("identity", target="eps")
+        self.assertIn("10A0", adapter.commands)
+        self.assertNotIn("10C0", adapter.commands)
 
     def test_slow_initialization_on_fast_failure(self):
         row = self.run_uch({"ATFI": "BUS INIT: ERROR"})

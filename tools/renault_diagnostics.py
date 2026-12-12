@@ -12,6 +12,8 @@ MODULES = {
     "engine": "7A", "abs": "01", "uch": "26", "airbag": "2C",
     "eps": "04", "instrument_cluster": "51", "hvac": "29",
 }
+# K-line session requests confirmed by CLIP's X65 topology and ECU metadata.
+SESSIONS = {"7A": "10C0", "04": "10A0"}
 UCH_FIELDS = {
     "CAR Client activé": "auto_lock",
     "Autorisation condamnation en roulant": "auto_lock",
@@ -155,12 +157,14 @@ class RenaultDiagnostics:
         except RenaultResponseError:
             # ELM may already have opened the bus during FI/SI.
             pass
-        try:
-            self.request("10C0", address, "50C0")
-        except RenaultResponseError as exc:
-            if exc.nrc is not None and exc.nrc not in SESSION_REJECTED:
-                raise
-            # A complete identification can also arrive in the default session.
+        session = SESSIONS.get(address)
+        if session:
+            try:
+                self.request(session, address, "50")
+            except RenaultResponseError as exc:
+                if exc.nrc is not None and exc.nrc not in SESSION_REJECTED:
+                    raise
+                # A complete identification can also arrive in the default session.
         return self.request("2180", address, "6180")
 
     def connect_ecu(self, address):

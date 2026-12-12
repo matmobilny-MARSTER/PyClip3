@@ -54,10 +54,10 @@ class ElmSession:
             return "BUS INIT: OK" if self.started else "BUS INIT: ERROR"
         if command in ("ATIB10", "ATSTFA", "ATAT0") or re.fullmatch(r"ATIIA[0-9A-F]{2}", command):
             return "OK"
-        if re.fullmatch(r"81|10C0|17FF00|21[0-9A-F]{2}|22[0-9A-F]{4}", command):
+        if re.fullmatch(r"81|10C0|10A0|17FF00|21[0-9A-F]{2}|22[0-9A-F]{4}", command):
             if not self.started:
                 return "NO DATA"
-            return self.kwp[self.address].get(command, {"81": "C1", "10C0": "50 C0"}.get(command, "NO DATA"))
+            return self.kwp[self.address].get(command, {"81": "C1", "10C0": "50 C0", "10A0": "50 A0"}.get(command, "NO DATA"))
         return None
 
     def reply(self, raw):

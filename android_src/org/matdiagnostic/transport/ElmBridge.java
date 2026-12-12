@@ -37,7 +37,7 @@ public final class ElmBridge {
     private static final Set<String> ALLOWED = new java.util.HashSet<>(
         java.util.Arrays.asList("ATI", "ATRV", "ATDP", "ATDPN",
             "ATZ", "ATE0", "ATL0", "ATH0", "ATSP0", "03", "07", "0900", "0902", "0904",
-            "ATPC", "ATSP5", "ATSP4", "ATIB10", "ATSTFA", "ATAT0", "ATFI", "ATSI", "81", "10C0", "17FF00"));
+            "ATPC", "ATSP5", "ATSP4", "ATIB10", "ATSTFA", "ATAT0", "ATFI", "ATSI", "81", "10C0", "10A0", "17FF00"));
     private static final ScheduledExecutorService CONNECT_TIMER =
         Executors.newSingleThreadScheduledExecutor(r -> {
             Thread thread = new Thread(r, "ELM RFCOMM timeout");
