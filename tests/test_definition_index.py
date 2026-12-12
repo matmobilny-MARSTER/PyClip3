@@ -3,8 +3,9 @@ from io import BytesIO
 from pathlib import Path
 import tempfile
 import unittest
+import xml.etree.ElementTree as ET
 
-from tools.definition_index import DefinitionIndex, build_index
+from tools.definition_index import DefinitionIndex, build_index, layout
 
 INDEX = """<Index><Target href="fixture.xml"><Projects><X65/></Projects>
 <AutoIdent DiagVersion="04" Supplier="10" Soft="0025" Version="01"/>
@@ -51,6 +52,15 @@ class DefinitionIndexTest(unittest.TestCase):
                          ("4198", "Fault example", "DDT"))
         self.assertEqual(self.index.search("requests", "2101")[0][0], "Read values")
         self.assertEqual(self.index.search("parameters", "PRESS")[0][0], "Pressure")
+
+    def test_default_and_fractional_widths_in_ddt(self):
+        default = ET.fromstring('<Data><Bits><Scaled Unit="V"/></Bits></Data>')
+        self.assertEqual(layout(default)["bits"], 8)
+        self.assertEqual(layout(default)["scale"]["Unit"], "V")
+        fractional = ET.fromstring('<Data><Bytes count="1,5"/></Data>')
+        self.assertEqual(layout(fractional)["bits"], 12)
+        oversized = ET.fromstring('<Data><Bytes count="917"/></Data>')
+        self.assertEqual(layout(oversized)["bits"], 7336)
 
     def test_exact_recorded_ddt_identity(self):
         identity = {"DiagVersion": "04", "Supplier": "10", "Soft": "0025", "Version": "01"}

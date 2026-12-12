@@ -134,7 +134,7 @@ class ConsoleView:
             panel.add_widget(scroll)
         self.output = TextInput(text="Brak danych z samochodu", readonly=True, multiline=True,
                                 size_hint_min_y=dp(110))
-        if mode not in ("definitions", "modules"):
+        if mode not in ("definitions", "modules", "live"):
             panel.add_widget(self.output)
         if mode == "modules":
             self.module_cards = card_list()
@@ -147,6 +147,9 @@ class ConsoleView:
         self.graph.bind(pos=self.draw_graph, size=self.draw_graph)
         if mode == "live":
             panel.add_widget(self.live_select)
+            self.measurement_card = card_list()
+            self.measurement_card.add_widget(card("Parametr OBD2", "Oczekuje na próbkę"))
+            panel.add_widget(self.measurement_card)
             panel.add_widget(self.graph)
             self.row(panel, (("Pauza / wznów", self.toggle_live), ("Nowa sesja", self.new_measurements)))
         self.read_button = None
@@ -523,6 +526,23 @@ class ConsoleView:
         scroll = ScrollView(do_scroll_x=False)
         contents = card_list()
         contents.add_widget(card("Katalogi i identyfikacje historyczne", description))
+        if self.index.path.exists() and self.offline_report and not self.offline_synthetic:
+            try:
+                labels = dict(self.index.profiles())
+                for module in self.offline_report["modules"]:
+                    for record in module["records"]:
+                        identity = (record.get("identity") or {}).get("ddt")
+                        if record["scan_state"] not in ("complete", "partial") or not identity:
+                            continue
+                        matches = self.index.candidates(identity)
+                        if len(matches) == 1:
+                            detail = labels[matches[0]] + " • kandydat zgodny z czterema polami DDT"
+                        else:
+                            detail = f"{len(matches)} kandydatów • brak jednoznacznego dopasowania"
+                        module_id = module["module_id"]
+                        contents.add_widget(card(MODULE_LABELS.get(module_id, module_id), detail))
+            except sqlite3.Error:
+                contents.add_widget(card("Indeks X65", "Indeks niedostępny"))
         scroll.add_widget(contents)
         Popup(title="Stan baz", content=scroll, size_hint=(.96, .93)).open()
 
@@ -632,7 +652,12 @@ class ConsoleView:
             low, high, total, count = stats
             detail = f"\nMin {low:g} • Maks {high:g} • Średnia {total/count:g} {unit}"
         self.output.text = f"{label}\n{display}{detail}"
-        self.set_status("Pomiar z adaptera" if command == "ATRV" else "Pomiar z ECU")
+        self.measurement_card.clear_widgets()
+        self.measurement_card.add_widget(card(label, display + detail))
+        if value is None:
+            self.set_status("Brak bieżącej wartości")
+        else:
+            self.set_status("Pomiar z adaptera" if command == "ATRV" else "Pomiar z ECU")
         self.draw_graph()
 
     def draw_graph(self, *_):
@@ -680,6 +705,8 @@ class ConsoleView:
         if not self.busy:
             self.measurements = LiveMeasurements()
             self.output.text = "Nowa sesja pomiarowa"
+            self.measurement_card.clear_widgets()
+            self.measurement_card.add_widget(card("Parametr OBD2", "Oczekuje na próbkę"))
             self.draw_graph()
 
     def current_report(self):

@@ -1,6 +1,7 @@
 """Private, read-only catalogue of DDT parameters, requests and factory DTCs."""
 import argparse
 from contextlib import closing
+from decimal import Decimal, DecimalException
 import gzip
 import json
 from pathlib import Path
@@ -49,8 +50,17 @@ def layout(data):
         return None
     attrs = {key.casefold(): value for key, value in width.attrib.items()}
     try:
-        count = int(attrs.get("count", "0")) * (8 if bits is None else 1)
-        if not 1 <= count <= 4096:
+        width_text = attrs.get("count", "").strip()
+        if not width_text:
+            count = 8
+        elif bits is not None:
+            count = int(width_text)
+        else:
+            width_bytes = Decimal(width_text.replace(",", "."))
+            if not width_bytes.is_finite() or not 0 < width_bytes <= 8192:
+                return None
+            count = int(width_bytes * 8)
+        if not 1 <= count <= 65536:
             return None
         result = {"bits": count, "signed": attrs.get("signed") == "1",
                   "ascii": attrs.get("ascii") == "1"}
@@ -69,7 +79,7 @@ def layout(data):
                 choices[value] = label
             result["options"] = choices
         return result
-    except (ValueError, KeyError, TypeError):
+    except (DecimalException, ValueError, KeyError, TypeError):
         return None
 
 
