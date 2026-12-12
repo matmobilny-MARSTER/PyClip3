@@ -68,7 +68,8 @@ def identification_key(values):
     parts = []
     for field in IDENT_FIELDS:
         value = values.get(field)
-        if not isinstance(value, str) or not re.fullmatch(r"[0-9A-Fa-f]{1,16}", value.strip()):
+        pattern = r"[A-Za-z0-9]{1,16}" if field == "Supplier" else r"[0-9A-Fa-f]{1,16}"
+        if not isinstance(value, str) or not re.fullmatch(pattern, value.strip()):
             return None
         parts.append(value.strip().upper())
     return hashlib.sha256("|".join(parts).encode("ascii")).hexdigest()

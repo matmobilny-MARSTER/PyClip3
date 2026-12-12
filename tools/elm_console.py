@@ -136,9 +136,14 @@ def decode(command, response, protocol=None):
         return f"Odpowiedź negatywna ECU (NRC {data[2]:02X})"
     if command.startswith("09"):
         if command == "0900":
-            if len(data) != 6 or data[:2] != b"\x49\x00":
-                return "Nieprawidłowa maska informacji pojazdu"
-            return "Obsługiwane informacje: " + (", ".join(mask_pids(data[2:])) or "brak")
+            if data[:2] != b"\x49\x00":
+                return "Brak odpowiedzi na maskę OBD2 09 00 • użyj identyfikacji Renault"
+            mask = data[2:]
+            if len(mask) == 5 and mask[0] == 1 and re.fullmatch(r"A?[345]", protocol or ""):
+                mask = mask[1:]
+            if len(mask) != 4:
+                return "ECU nie zwrócił kompletnej maski OBD2 09 00"
+            return "Obsługiwane informacje: " + (", ".join(mask_pids(mask)) or "brak")
         return legacy_identity(command, lines, protocol)
     if data[:2] != bytes([0x41, int(command[2:], 16)]):
         return "Odpowiedź nie pasuje do zapytania"

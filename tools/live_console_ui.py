@@ -29,13 +29,15 @@ from tools.elm_console import COMMANDS, LiveConsole, PARAMETERS
 from tools.definition_catalog import DefinitionLibrary
 from tools.definition_index import DefinitionIndex
 from tools.diagnostic_cards import card, card_list
+from tools.renault_diagnostics import RenaultDiagnostics, summary as renault_summary, uch_feature_rows
 from tools.clio_live_identity import MODULE_LABELS, recorded_profile
 
 class ConsoleView:
     TITLES = {"connect": "Połącz z samochodem", "full": "Pełna diagnostyka",
               "faults": "Odczytaj błędy", "live": "Parametry na żywo",
               "identity": "Informacje o pojeździe", "modules": "Sterowniki ECU",
-              "console": "Konsola ELM327", "definitions": "Baza DDT/CLIP"}
+              "console": "Konsola ELM327", "definitions": "Baza DDT/CLIP",
+              "uch": "Konfiguracja wyposażenia • UCH"}
 
     def __init__(self, directory):
         self.directory = Path(directory)
@@ -43,6 +45,8 @@ class ConsoleView:
         self.bridge = None
         self.library = None
         self.index = DefinitionIndex(self.directory / "definitions" / "x65.sqlite")
+        self.renault = RenaultDiagnostics(self.console, self.index)
+        self.index_error = None
         self.busy = False
         self.visible = False
         self.reconnecting = False
@@ -59,6 +63,13 @@ class ConsoleView:
         self.kind = None
         self.mode = None
         self.preferences = self.load_preferences()
+
+    def initialize_definitions(self):
+        try:
+            self.index.initialize(Path(__file__).resolve().parents[1] / "private_assets" / "x65.sqlite.gz")
+        except (OSError, ValueError, sqlite3.Error) as exc:
+            self.index_error = str(exc)
+            Logger.warning("MAT OBD2 index: " + self.index_error)
 
     def load_preferences(self):
         try:
@@ -134,12 +145,15 @@ class ConsoleView:
             panel.add_widget(scroll)
         self.output = TextInput(text="Brak danych z samochodu", readonly=True, multiline=True,
                                 size_hint_min_y=dp(110))
-        if mode not in ("definitions", "modules", "live"):
+        if mode not in ("definitions", "modules", "live", "uch"):
             panel.add_widget(self.output)
-        if mode == "modules":
+        if mode in ("modules", "uch"):
             self.module_cards = card_list()
             panel.add_widget(self.module_cards)
-            self.show_module_cards()
+            if mode == "modules":
+                self.show_module_cards()
+            else:
+                self.show_equipment_cards()
         self.live_select = Spinner(text="Wybierz parametr", values=(),
                                    size_hint_y=None, height=dp(43))
         self.live_select.bind(text=self.switch_live_parameter)
@@ -161,7 +175,7 @@ class ConsoleView:
             self.open_catalogue(panel)
         elif mode != "connect":
             self.read_button = self.row(panel, (("Wykonaj odczyt", self.run_current),))[0]
-        if mode in ("full", "faults", "identity", "modules", "live"):
+        if mode in ("full", "faults", "identity", "modules", "live", "uch"):
             self.row(panel, (("Zapisz sesję", self.save_current), ("Eksportuj raport", self.choose_export)))
         self.row(panel, (("Wróć", self.close),))
         self.popup = Popup(title=self.TITLES[mode], content=viewport,
@@ -423,57 +437,97 @@ class ConsoleView:
         if self.mode == "live":
             self.start_live()
             return
-        operations = {"identity": self.scan_vehicle_identity, "faults": self.console.scan_faults,
-                      "full": self.scan_full, "modules": self.scan_modules}
-        operation = operations.get(self.mode)
-        if operation is None:
+        mode = self.mode
+        if mode not in ("identity", "faults", "full", "modules", "uch"):
             return
 
-        def done(summary):
+        def done(result):
+            summary, rows = result
             self.output.text = summary
-            if self.mode == "modules":
-                self.show_module_cards(summary.partition("\n\n")[0])
-            self.last_report = diagnostic_report(self.TITLES[self.mode], summary, self.console.protocol)
-            self.set_status("ECU odpowiada • " + self.console.protocol_label() if self.console.ecu_responds
-                            else "Brak potwierdzenia komunikacji z ECU")
-        self.work(operation, done, self.connection_lost)
+            if mode == "modules":
+                self.show_module_cards(rows)
+            elif mode == "uch":
+                self.show_equipment_cards(rows[0] if rows else None)
+            self.last_report = diagnostic_report(self.TITLES[mode], summary, self.console.protocol)
+            self.last_report["renault_ecu"] = rows
+            self.last_report["renault_frames"] = self.renault.frames.copy()
+            self.set_status("Diagnostyka zakończona • " + self.console.protocol_label())
+        self.work(lambda: self.scan_current(mode), done, self.connection_lost)
 
-    @staticmethod
-    def unqualified_modules():
-        return ("UCH, ABS/ESP, SRS, wskaźniki, wspomaganie, klimatyzacja i moduły opcjonalne"
-                "\nStan: pominięto odpytywanie. Brak zakwalifikowanych profili odczytu.")
+    def scan_current(self, mode):
+        sections = []
+        if mode == "full":
+            sections.append(self.console.scan_all())
+        elif mode == "faults":
+            sections.append(self.console.scan_faults())
+        elif mode == "identity":
+            sections.append(self.console.scan_identity())
 
-    def scan_full(self):
-        return "\n\n".join((self.console.scan_all(), self.unqualified_modules(),
-                              recorded_identity_text(), recorded_modules_text()))
+        def progress(message):
+            Clock.schedule_once(lambda _: self.set_status(message), 0)
 
-    def scan_vehicle_identity(self):
-        return self.console.scan_identity() + "\n\n" + recorded_identity_text()
+        target = "engine" if mode == "identity" else None
+        rows = self.renault.scan(mode, progress, target)
+        sections.append("Bieżący odczyt Renault\n\n" + renault_summary(rows))
+        if mode == "uch":
+            sections.extend(item["name"] + " • " + item["state"]
+                            for item in uch_feature_rows(rows[0]["values"], rows[0].get("uch_error")))
+        elif mode in ("identity", "full", "modules"):
+            sections.extend((recorded_identity_text(), recorded_modules_text()))
+        return "\n\n".join(sections), rows
 
-    def scan_modules(self):
-        return "\n\n".join(("Silnik • OBD2\n" + self.console.scan_identity(),
-                              self.unqualified_modules(), recorded_modules_text()))
-
-    def show_module_cards(self, current=None):
+    def show_module_cards(self, current=()):
         self.module_cards.clear_widgets()
-        self.module_cards.add_widget(card("Bieżąca sesja OBD2",
-                                          current or "Oczekuje na odczyt silnika"))
-        historical = recorded_profile()
-        for row in historical["modules"]:
-            state = {"confirmed_scan": "Identyfikacja z wcześniejszego logu",
-                     "response_only": "Odpowiedź z wcześniejszego logu",
-                     "not_confirmed": "Brak identyfikacji w dostępnym logu"}[row["state"]]
-            identity = (" • CLIP " + row["definition_id"]) if "definition_id" in row else ""
-            self.module_cards.add_widget(card(MODULE_LABELS[row["id"]] + identity,
-                                              state + " • " + historical["evidence_date"]))
+        self.module_cards.add_widget(card("Bieżący odczyt Renault",
+                                          "Wybierz sterownik, aby odczytać parametr z dopasowanej definicji."
+                                          if current else "Oczekuje na skan KWP2000"))
+        for row in current:
+            detail = renault_summary([row]).split("\n", 1)[1]
+            self.module_cards.add_widget(card(MODULE_LABELS[row["module"]], detail))
+            if row.get("plans"):
+                self.row(self.module_cards, (("Odczytaj parametr • " + MODULE_LABELS[row["module"]],
+                                              lambda _, module=row: self.open_module_reads(module)),))
+        self.module_cards.add_widget(card("Zapis historyczny PyRen", recorded_modules_text()))
+
+    def show_equipment_cards(self, current=None):
+        self.module_cards.clear_widgets()
+        current = current or {}
+        self.module_cards.add_widget(card("Bieżący odczyt UCH", current.get("status", "Oczekuje na połączenie")))
+        for feature in uch_feature_rows(current.get("values", ()), current.get("uch_error")):
+            self.module_cards.add_widget(card(feature["name"], feature["state"]))
+
+    def open_module_reads(self, row):
+        panel = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
+        choices = {command + " • " + name: command for command, name in row["plans"].items()}
+        select = Spinner(text=next(iter(choices)), values=tuple(choices),
+                         size_hint_y=None, height=dp(48))
+        panel.add_widget(select)
+        results = TextInput(readonly=True, multiline=True)
+        panel.add_widget(results)
+        popup = Popup(title=MODULE_LABELS[row["module"]] + " • odczyt parametrów",
+                      content=panel, size_hint=(.96, .92))
+
+        def run(*_):
+            command = choices[select.text]
+            def done(rows):
+                results.text = renault_summary(rows)
+                self.last_report = diagnostic_report(self.TITLES["modules"], results.text, self.console.protocol)
+                self.last_report["renault_ecu"] = rows
+                self.last_report["renault_frames"] = self.renault.frames.copy()
+                self.set_status("Odczyt parametru zakończony")
+            self.work(lambda: self.renault.scan("parameter", target=row["module"], command=command),
+                      done, self.connection_lost)
+        self.row(panel, (("Odczytaj", run), ("Zamknij", popup.dismiss)))
+        popup.open()
 
     def open_catalogue(self, panel):
         self.row(panel, (("Importuj indeks X65", self.pick_index),
-                         ("Importuj XML / JSON", self.pick_definition),
+                         ("Importuj DDT ZIP", self.pick_ddt_zip),
                          ("Log PyRen", self.pick_pyren_log)))
+        self.row(panel, (("Importuj XML / JSON", self.pick_definition),))
         self.catalogue_search = TextInput(hint_text="Nazwa parametru, żądania lub kod DTC",
                                            multiline=False, size_hint_y=None, height=dp(44))
-        self.catalogue_type = Spinner(text="Parametry", values=("Parametry", "DTC", "Żądania"),
+        self.catalogue_type = Spinner(text="Parametry", values=("Parametry", "DTC", "Żądania", "Warianty"),
                                       size_hint_y=None, height=dp(42))
         for widget in (self.catalogue_type, self.catalogue_search):
             widget.bind(text=self.refresh_catalogue)
@@ -488,7 +542,13 @@ class ConsoleView:
         self.catalogue_cards.clear_widgets()
         query = self.catalogue_search.text
         category = {"Parametry": "parameters", "DTC": "faults", "Żądania": "requests"}
-        table = category[self.catalogue_type.text]
+        table = category.get(self.catalogue_type.text)
+        if table is None:
+            if self.index.path.exists():
+                for digest, label in self.index.profiles():
+                    if query.strip().casefold() in label.casefold():
+                        self.catalogue_cards.add_widget(card(label, digest[:12] + " • katalog lokalny"))
+            return
         rows = []
         if self.index.path.exists():
             try:
@@ -525,7 +585,20 @@ class ConsoleView:
         description = self.library.describe(self.offline_report, self.offline_synthetic)
         scroll = ScrollView(do_scroll_x=False)
         contents = card_list()
-        contents.add_widget(card("Katalogi i identyfikacje historyczne", description))
+        if self.index.path.exists():
+            try:
+                counts = self.index.counts()
+                layouts, variants, plans = self.index.coverage()
+                contents.add_widget(card("Załadowany indeks DDT/CLIP",
+                    f"{counts['profiles']} wariantów • {counts['parameters']} parametrów • "
+                    f"{counts['faults']} rekordów usterek\n"
+                    f"{layouts} parametrów z układem bitów • {variants} wariantów z układami • "
+                    f"{plans} zdefiniowanych planów dekodowania"))
+            except sqlite3.Error:
+                contents.add_widget(card("Indeks X65", "Indeks niedostępny"))
+        else:
+            contents.add_widget(card("Indeks X65", self.index_error or "Wybierz import indeksu albo ZIP DDT"))
+        contents.add_widget(card("Oddzielne pliki XML i katalog historyczny", description))
         if self.index.path.exists() and self.offline_report and not self.offline_synthetic:
             try:
                 labels = dict(self.index.profiles())
@@ -557,6 +630,25 @@ class ConsoleView:
 
             def done(counts):
                 self.set_status(f"Indeks lokalny • {counts['profiles']} warianty")
+                self.refresh_catalogue()
+            self.work(install, done)
+        self.choose_document(read)
+
+    def pick_ddt_zip(self, *_):
+        def read(uri):
+            if not self.prepare_bridge():
+                return
+
+            def install():
+                from tempfile import TemporaryDirectory
+                with TemporaryDirectory(dir=self.directory) as work:
+                    archive = str(Path(work) / "ddt.zip")
+                    self.bridge.copyDatabase(uri, archive)
+                    return self.index.install_ddt_zip(archive)
+
+            def done(counts):
+                self.set_status(f"Indeks lokalny • {counts['profiles']} wariantów • "
+                                f"{counts['parameters']} parametrów")
                 self.refresh_catalogue()
             self.work(install, done)
         self.choose_document(read)
@@ -786,8 +878,9 @@ class ConsoleView:
             self.choices.add_widget(button)
         if self.index.path.exists():
             try:
-                for name, profile, _ in self.index.search("requests", self.entry.text, limit=15):
-                    self.choices.add_widget(card(name, profile + " • definicja offline"))
+                for name, profile, command in self.index.search("requests", self.entry.text, limit=15):
+                    if command.startswith(("21", "22")):
+                        self.choices.add_widget(card(command + " • " + name, profile + " • definicja offline"))
             except sqlite3.Error:
                 self.set_status("Nie można odczytać indeksu X65")
         for name, digest in self.library.search(self.entry.text, limit=15):

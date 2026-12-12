@@ -14,6 +14,7 @@ import com.hoho.android.usbserial.driver.UsbSerialPort;
 import com.hoho.android.usbserial.driver.UsbSerialProber;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -35,7 +36,8 @@ public final class ElmBridge {
     private static final UUID SPP = UUID.fromString("00001101-0000-1000-8000-00805f9b34fb");
     private static final Set<String> ALLOWED = new java.util.HashSet<>(
         java.util.Arrays.asList("ATI", "ATRV", "ATDP", "ATDPN",
-            "ATZ", "ATE0", "ATL0", "ATH0", "ATSP0", "03", "07", "0900", "0902", "0904"));
+            "ATZ", "ATE0", "ATL0", "ATH0", "ATSP0", "03", "07", "0900", "0902", "0904",
+            "ATPC", "ATSP5", "ATIB10", "ATSTFA", "ATAT0", "ATFI", "10C0", "17FF00"));
     private static final ScheduledExecutorService CONNECT_TIMER =
         Executors.newSingleThreadScheduledExecutor(r -> {
             Thread thread = new Thread(r, "ELM RFCOMM timeout");
@@ -129,7 +131,9 @@ public final class ElmBridge {
     }
 
     public synchronized String query(String command) throws Exception {
-        if (command == null || (!ALLOWED.contains(command) && !command.matches("01[0-9A-F]{2}")))
+        if (command == null || (!ALLOWED.contains(command)
+                && !command.matches("01[0-9A-F]{2}|21[0-9A-F]{2}|22[0-9A-F]{4}")
+                && !command.matches("ATSH81(7A|01|26|2C|04|51|29)F1")))
             throw new IOException("Niedozwolone polecenie diagnostyczne");
         if (socket == null && port == null) throw new IOException("Brak połączenia z adapterem");
         boolean vehicleQuery = !command.startsWith("AT");
@@ -185,6 +189,22 @@ public final class ElmBridge {
                 bytes.write(buffer, 0, n);
             }
             return android.util.Base64.encodeToString(bytes.toByteArray(), android.util.Base64.NO_WRAP);
+        }
+    }
+
+    public void copyDatabase(String uri, String path) throws IOException {
+        try (InputStream stream = context.getContentResolver().openInputStream(android.net.Uri.parse(uri));
+             FileOutputStream file = new FileOutputStream(path)) {
+            if (stream == null) throw new IOException("Nie można otworzyć archiwum DDT");
+            byte[] buffer = new byte[65536];
+            long total = 0;
+            int n;
+            while ((n = stream.read(buffer)) != -1) {
+                total += n;
+                if (total > 2L * 1024 * 1024 * 1024)
+                    throw new IOException("Archiwum DDT przekracza 2 GiB");
+                file.write(buffer, 0, n);
+            }
         }
     }
 

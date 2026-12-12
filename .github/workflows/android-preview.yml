@@ -92,6 +92,13 @@ jobs:
             if [ "$attempt" -eq 3 ]; then exit 1; fi
             sleep "$((attempt * 60))"
           done
+      - name: Android Lint
+        run: |
+          set -euo pipefail
+          gradle=$(find .buildozer/android/platform -type f -name gradlew | head -n 1)
+          test -n "$gradle"
+          cd "$(dirname "$gradle")"
+          ./gradlew lintDebug --no-daemon
       - name: Qualify native libraries
         run: |
           set -euo pipefail

@@ -3,10 +3,10 @@ title = MAT OBD2
 package.name = matobd2
 package.domain = org.matdiagnostic
 source.dir = .
-source.include_exts = py,json
+source.include_exts = py,json,gz
 source.exclude_dirs = tests,smoke,docs,bin,demo,android_src,.git,.github,.buildozer,__pycache__
 source.exclude_patterns = tools/virtual_ecu/*,tools/virtual_ecu/**
-version = 0.2.0
+version = 0.2.1
 requirements = python3,kivy==2.3.1,pyjnius,chardet==5.2.0
 orientation = portrait
 fullscreen = 0
