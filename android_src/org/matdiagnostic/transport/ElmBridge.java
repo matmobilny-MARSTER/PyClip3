@@ -1,19 +1,23 @@
 package org.matdiagnostic.transport;
 
+import android.Manifest;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothSocket;
 import android.hardware.usb.UsbManager;
 import android.hardware.usb.UsbDeviceConnection;
+import android.os.Build;
 import com.hoho.android.usbserial.driver.UsbSerialDriver;
 import com.hoho.android.usbserial.driver.UsbSerialPort;
 import com.hoho.android.usbserial.driver.UsbSerialProber;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
+import java.io.FileOutputStream;
 import java.io.OutputStream;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -34,8 +38,9 @@ public final class ElmBridge {
     private OutputStream output;
     private static final UUID SPP = UUID.fromString("00001101-0000-1000-8000-00805f9b34fb");
     private static final Set<String> ALLOWED = new java.util.HashSet<>(
-        java.util.Arrays.asList("ATI", "ATRV", "ATDP", "ATDPN",
-            "ATZ", "ATE0", "ATL0", "ATH0", "ATSP0", "03", "07", "0900", "0902", "0904"));
+        java.util.Arrays.asList("ATI", "STI", "ATRV", "ATDP", "ATDPN",
+            "ATZ", "ATE0", "ATL0", "ATH0", "ATSP0", "03", "07", "0900", "0902", "0904",
+            "ATPC", "ATSP5", "ATSP4", "ATIB10", "ATSTFA", "ATAT0", "ATFI", "ATSI", "81", "10C0", "10A0", "17FF00"));
     private static final ScheduledExecutorService CONNECT_TIMER =
         Executors.newSingleThreadScheduledExecutor(r -> {
             Thread thread = new Thread(r, "ELM RFCOMM timeout");
@@ -48,6 +53,11 @@ public final class ElmBridge {
     public ElmBridge(Context context) { this.context = context.getApplicationContext(); }
 
     private BluetoothAdapter adapter() throws IOException {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                && context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                    != PackageManager.PERMISSION_GRANTED) {
+            throw new IOException("Zezwól aplikacji na dostęp do urządzeń Bluetooth");
+        }
         BluetoothManager manager = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
         BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
         if (adapter == null || !adapter.isEnabled()) throw new IOException("Włącz Bluetooth w ustawieniach Androida");
@@ -62,8 +72,12 @@ public final class ElmBridge {
 
     public String[] pairedBluetooth() throws IOException {
         ArrayList<String> result = new ArrayList<>();
-        for (BluetoothDevice device : adapter().getBondedDevices())
-            result.add(device.getAddress() + " | " + device.getName());
+        try {
+            for (BluetoothDevice device : adapter().getBondedDevices())
+                result.add(device.getAddress() + " | " + device.getName());
+        } catch (SecurityException e) {
+            throw new IOException("Android cofnął dostęp do urządzeń Bluetooth", e);
+        }
         return result.toArray(new String[0]);
     }
 
@@ -78,11 +92,11 @@ public final class ElmBridge {
 
     public synchronized void connectBluetooth(String address) throws IOException {
         close();
-        BluetoothAdapter a = adapter();
-        BluetoothDevice device = a.getRemoteDevice(address);
-        if (device.getBondState() != BluetoothDevice.BOND_BONDED)
-            throw new IOException("Sparuj adapter w ustawieniach Androida");
         try {
+            BluetoothAdapter a = adapter();
+            BluetoothDevice device = a.getRemoteDevice(address);
+            if (device.getBondState() != BluetoothDevice.BOND_BONDED)
+                throw new IOException("Sparuj adapter w ustawieniach Androida");
             BluetoothSocket connecting = device.createRfcommSocketToServiceRecord(SPP);
             socket = connecting;
             ScheduledFuture<?> timeout = CONNECT_TIMER.schedule(() -> {
@@ -95,7 +109,13 @@ public final class ElmBridge {
             }
             input = connecting.getInputStream();
             output = connecting.getOutputStream();
-        } catch (IOException | RuntimeException e) { close(); throw e; }
+        } catch (SecurityException e) {
+            close();
+            throw new IOException("Android cofnął dostęp do urządzeń Bluetooth", e);
+        } catch (IOException | RuntimeException e) {
+            close();
+            throw e;
+        }
     }
 
     public synchronized void connectUsb(int id, int baud) throws Exception {
@@ -129,10 +149,12 @@ public final class ElmBridge {
     }
 
     public synchronized String query(String command) throws Exception {
-        if (command == null || (!ALLOWED.contains(command) && !command.matches("01[0-9A-F]{2}")))
+        if (command == null || (!ALLOWED.contains(command)
+                && !command.matches("01[0-9A-F]{2}|21[0-9A-F]{2}|22[0-9A-F]{4}")
+                && !command.matches("(ATSH81(7A|01|26|2C|04|51|29)F1|ATIIA(7A|01|26|2C|04|51|29))")))
             throw new IOException("Niedozwolone polecenie diagnostyczne");
         if (socket == null && port == null) throw new IOException("Brak połączenia z adapterem");
-        boolean vehicleQuery = !command.startsWith("AT");
+        boolean vehicleQuery = !command.startsWith("AT") && !command.equals("STI");
         if (vehicleQuery) {
             long delay = nextVehicleQuery - android.os.SystemClock.elapsedRealtime();
             if (delay > 0) Thread.sleep(delay);
@@ -185,6 +207,22 @@ public final class ElmBridge {
                 bytes.write(buffer, 0, n);
             }
             return android.util.Base64.encodeToString(bytes.toByteArray(), android.util.Base64.NO_WRAP);
+        }
+    }
+
+    public void copyDatabase(String uri, String path) throws IOException {
+        try (InputStream stream = context.getContentResolver().openInputStream(android.net.Uri.parse(uri));
+             FileOutputStream file = new FileOutputStream(path)) {
+            if (stream == null) throw new IOException("Nie można otworzyć archiwum DDT");
+            byte[] buffer = new byte[65536];
+            long total = 0;
+            int n;
+            while ((n = stream.read(buffer)) != -1) {
+                total += n;
+                if (total > 2L * 1024 * 1024 * 1024)
+                    throw new IOException("Archiwum DDT przekracza 2 GiB");
+                file.write(buffer, 0, n);
+            }
         }
     }
 

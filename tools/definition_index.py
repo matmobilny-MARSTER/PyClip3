@@ -8,13 +8,14 @@ from pathlib import Path
 import re
 import shutil
 import sqlite3
-from tempfile import NamedTemporaryFile
+from tempfile import NamedTemporaryFile, TemporaryDirectory
+from zipfile import ZipFile
 
-from tools.clio_db_catalog import identification_key, is_x65, read_xml, tag, target_path
+from tools.clio_db_catalog import MAX_XML, identification_key, is_x65, read_xml, tag, target_path
 from tools.clio_ddt_scale import scale_definition, scale_integer
 from tools.elm_console import payload_bytes, response_lines
 
-VERSION = 1
+VERSION = 2
 APP_ID = 0x4D4F4244
 MAX_INDEX = 24 * 1024 * 1024
 HEX = re.compile(r"(?:[0-9A-Fa-f]{2}){1,512}")
@@ -26,6 +27,7 @@ TABLES = {
     "faults": "profile TEXT, code TEXT, name TEXT, needle TEXT, domain TEXT",
     "identities": "profile TEXT, identity TEXT",
 }
+ADDRESSES = "profile TEXT, address TEXT, PRIMARY KEY (profile, address)"
 SCALE_KEYS = {"Step", "Offset", "DivideBy", "Unit", "Format"}
 
 
@@ -152,6 +154,52 @@ def index_document(db, digest, label, document, target):
                             prefix, minimum, json.dumps(fields, ensure_ascii=False), ordinal))
 
 
+def function_address(node):
+    try:
+        address = int(node.get("Address", ""), 10)
+        return f"{address:02X}" if 1 <= address <= 255 else None
+    except ValueError:
+        return None
+
+
+def build_zip_index(source, destination):
+    """Import a local DDT ZIP with eculist.xml, wherever its ecus folder is nested."""
+    with ZipFile(source) as archive, TemporaryDirectory() as work:
+        root = Path(work)
+        entries = archive.infolist()
+        if len(entries) > 40000:
+            raise ValueError("Archiwum ma zbyt wiele plików")
+        matches = [item for item in entries if item.filename.rsplit("/", 1)[-1].lower() == "eculist.xml"]
+        if len(matches) != 1:
+            raise ValueError("Archiwum musi zawierać jeden plik eculist.xml")
+        index_entry = matches[0]
+        prefix = index_entry.filename[:-len("eculist.xml")]
+        index = root / "eculist.xml"
+        copy_xml(archive, index_entry, index)
+        tree, _ = read_xml(index)
+        targets = {target_path(root, index, node.get("href"))
+                   for node in tree.iter() if tag(node) == "target" and is_x65(node)}
+        remaining = 128 * 1024 * 1024
+        for target in sorted(targets):
+            name = prefix + target.relative_to(root).as_posix()
+            try:
+                entry = archive.getinfo(name)
+            except KeyError as exc:
+                raise ValueError(f"W archiwum brakuje definicji {target.name}") from exc
+            remaining -= entry.file_size
+            if remaining < 0:
+                raise ValueError("Definicje X65 przekraczają 128 MiB")
+            copy_xml(archive, entry, target)
+        return build_index(root, index, destination)
+
+
+def copy_xml(archive, entry, path):
+    if entry.file_size > MAX_XML:
+        raise ValueError(f"Plik XML przekracza limit: {path.name}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("xb") as file, archive.open(entry) as contents:
+        file.write(contents.read(MAX_XML + 1))
+
 def build_index(root, source, destination, clip_faults=()):
     root, source, destination = Path(root).resolve(), Path(source).resolve(), Path(destination)
     if not source.is_relative_to(root):
@@ -165,6 +213,10 @@ def build_index(root, source, destination, clip_faults=()):
             db.execute(f"PRAGMA user_version = {VERSION}")
             for table, columns in TABLES.items():
                 db.execute(f"CREATE TABLE {table} ({columns})")
+            db.execute(f"CREATE TABLE addresses ({ADDRESSES})")
+            addresses = {target: function_address(function)
+                         for function in catalog.iter() if tag(function) == "function"
+                         for target in function if tag(target) == "target"}
             seen = set()
             for node in catalog.iter():
                 if tag(node) != "target" or not is_x65(node):
@@ -174,6 +226,15 @@ def build_index(root, source, destination, clip_faults=()):
                 if digest not in seen:
                     index_document(db, digest, path.stem, document, node)
                     seen.add(digest)
+                else:
+                    # An identical XML may be listed under several targets.
+                    keys = {identification_key(item.attrib) for item in document.iter()
+                            if tag(item) == "autoident"}
+                    db.executemany("INSERT INTO identities VALUES (?, ?)",
+                                   ((digest, key) for item in node.iter() if tag(item) == "autoident"
+                                    if (key := identification_key(item.attrib)) and key in keys))
+                if address := addresses.get(node):
+                    db.execute("INSERT OR IGNORE INTO addresses VALUES (?, ?)", (digest, address))
             if not seen:
                 raise ValueError("Brak jawnych definicji X65")
             for profile, code, label in clip_faults:
@@ -234,7 +295,9 @@ class DefinitionIndex:
                 version = db.execute("PRAGMA user_version").fetchone()[0]
                 schema = {name: (kind, sql) for name, kind, sql in db.execute(
                     "SELECT name, type, sql FROM sqlite_master WHERE name NOT LIKE 'sqlite_%'")}
-                if (app_id != APP_ID or version != VERSION
+                if (app_id != APP_ID or version not in (1, VERSION)
+                        or (version == VERSION and schema.get("addresses") !=
+                            ("table", f"CREATE TABLE addresses ({ADDRESSES})"))
                         or any(schema.get(table) != ("table", f"CREATE TABLE {table} ({columns})")
                                for table, columns in TABLES.items())
                         or any(kind not in ("table", "index") for kind, _ in schema.values())
@@ -257,10 +320,44 @@ class DefinitionIndex:
                 with closing(candidate.connect(validate=True)):
                     pass
                 counts = candidate.counts()
+                if not counts["profiles"] or not counts["parameters"] or not counts["requests"]:
+                    raise ValueError("Indeks nie zawiera definicji z parametrami i żądaniami")
                 temp.replace(self.path)
                 return counts
             finally:
                 temp.unlink(missing_ok=True)
+
+    def install_ddt_zip(self, source):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with TemporaryDirectory(dir=self.path.parent) as work:
+            pending = Path(work) / "index.sqlite"
+            counts = build_zip_index(source, pending)
+            if not counts["parameters"] or not counts["requests"]:
+                raise ValueError("Brak parametrów lub żądań w definicjach X65")
+            pending.replace(self.path)
+            return counts
+
+    def initialize(self, bundled):
+        """Install the optional private index once, including upgrades from old app data."""
+        bundled = Path(bundled)
+        if not bundled.is_file():
+            return
+        if self.path.is_file():
+            with closing(self.connect()) as db:
+                if db.execute("PRAGMA user_version").fetchone()[0] >= VERSION:
+                    return
+        with bundled.open("rb") as source:
+            self.install(source)
+
+    def coverage(self):
+        with closing(self.connect()) as db:
+            layouts, variants = db.execute(
+                "SELECT count(*), count(DISTINCT profile) FROM parameters WHERE layout <> 'null'"
+            ).fetchone()
+            readable = db.execute(
+                "SELECT count(*) FROM requests WHERE reply <> '' AND fields <> '[]'"
+            ).fetchone()[0]
+        return layouts, variants, readable
 
     def counts(self):
         with closing(self.connect()) as db:
@@ -271,13 +368,35 @@ class DefinitionIndex:
         with closing(self.connect()) as db:
             return db.execute("SELECT digest, label FROM profiles ORDER BY label, digest").fetchall()
 
-    def candidates(self, identity):
+    def candidates(self, identity, address=None):
         key = identification_key(identity)
         if key is None:
             return []
         with closing(self.connect()) as db:
-            return [row[0] for row in db.execute(
-                "SELECT DISTINCT profile FROM identities WHERE identity = ? ORDER BY profile", (key,))]
+            if address is None:
+                rows = db.execute("SELECT DISTINCT profile FROM identities WHERE identity = ? ORDER BY profile",
+                                  (key,))
+            elif db.execute("PRAGMA user_version").fetchone()[0] == VERSION:
+                rows = db.execute("SELECT DISTINCT identities.profile FROM identities "
+                                  "JOIN addresses USING(profile) WHERE identity = ? AND address = ? "
+                                  "ORDER BY identities.profile", (key, address))
+            else:
+                return []
+            return [row[0] for row in rows]
+
+    def read_plans(self, profile):
+        with closing(self.connect()) as db:
+            rows = db.execute("SELECT command, min(name) FROM (SELECT DISTINCT command, name, reply, "
+                              "minimum, fields FROM requests WHERE profile = ? AND reply <> '' "
+                              "AND fields <> '[]') GROUP BY command HAVING count(*) = 1 ORDER BY command",
+                              (profile,)).fetchall()
+        return [(command, name) for command, name in rows
+                if re.fullmatch(r"21[0-9A-F]{2}|22[0-9A-F]{4}", command)]
+
+    def fault_labels(self, profile, code):
+        with closing(self.connect()) as db:
+            return db.execute("SELECT DISTINCT domain, name FROM faults WHERE profile = ? AND code = ? "
+                              "ORDER BY domain, name", (profile, code)).fetchall()
 
     def search(self, table, query="", limit=60):
         columns = {"parameters": "name, label, layout", "requests": "name, label, command",
@@ -314,14 +433,17 @@ class DefinitionIndex:
             prefix = bytes.fromhex(prefix)
             if not payload.startswith(prefix) or len(payload) < max(minimum, len(prefix)):
                 raise ValueError("Odpowiedź nie pasuje do żądania lub jest niepełna")
+            fields = json.loads(fields)
+            names = tuple(dict.fromkeys(field[0] for field in fields))
             layouts = {}
-            for name, row in db.execute("SELECT name, layout FROM parameters WHERE profile = ?", (profile,)):
-                if name in layouts:
-                    layouts[name] = None
-                else:
-                    layouts[name] = json.loads(row)
+            for offset in range(0, len(names), 200):
+                group = names[offset:offset + 200]
+                placeholders = ", ".join("?" for _ in group)
+                for name, row in db.execute("SELECT name, layout FROM parameters WHERE profile = ? "
+                                            f"AND name IN ({placeholders})", (profile, *group)):
+                    layouts[name] = None if name in layouts else json.loads(row)
         decoded = []
-        for name, byte, offset, endian in json.loads(fields):
+        for name, byte, offset, endian in fields:
             if (description := layouts.get(name)) is None:
                 continue
             try:

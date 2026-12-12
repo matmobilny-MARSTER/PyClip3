@@ -140,3 +140,25 @@ jobs:
           path: dist/
           if-no-files-found: error
           retention-days: 14
+      - name: Android Lint
+        run: |
+          set -euo pipefail
+          gradle=$(find .buildozer/android/platform -type f -path '*/dists/matobd2/gradlew' -print -quit)
+          test -n "$gradle"
+          cd "$(dirname "$gradle")"
+          status=0
+          ./gradlew lintDebug --no-daemon || status=$?
+          report=$(find build -type f -name lint-results-debug.txt -print -quit)
+          if [ -f "$report" ]; then
+            cp "$report" "$RUNNER_TEMP/mat-lint-results.txt"
+            if [ "$status" -ne 0 ]; then
+              grep 'Error:' "$report" | head -n 55 || true
+            fi
+          fi
+          exit "$status"
+      - uses: actions/upload-artifact@v4
+        if: always() && !cancelled()
+        with:
+          name: MAT-OBD2-lint-${{ github.run_id }}
+          path: ${{ runner.temp }}/mat-lint-results.txt
+          retention-days: 14

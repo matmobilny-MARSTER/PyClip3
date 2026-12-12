@@ -54,6 +54,10 @@ def export_report(report, format):
         if not report["samples"]:
             writer.writerow(("data", "protokół", "wynik"))
             writer.writerow((report["created_utc"], report["protocol"] or "", report["summary"]))
+        if report.get("renault_frames"):
+            writer.writerow(("adres_kwp", "żądanie", "odpowiedź_surowa"))
+            for frame in report["renault_frames"]:
+                writer.writerow((frame["address"], frame["request"], frame["response"]))
         return out.getvalue()
     if format != "txt":
         raise ValueError("Nieznany format eksportu")
@@ -64,6 +68,10 @@ def export_report(report, format):
                      f" • średnia {stats['mean']:g} {unit} ({stats['count']} próbek)")
     lines.extend(f"{elapsed:g} s\t{command}\t{value:g} {COMMANDS[command][2]}"
                  for elapsed, command, value in report["samples"])
+    if report.get("renault_frames"):
+        lines.append("Surowe odpowiedzi Renault")
+        for frame in report["renault_frames"]:
+            lines.append(f"{frame['address']} • {frame['request']} → {frame['response'].strip()}")
     return "\n".join(lines) + "\n"
 
 

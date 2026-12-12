@@ -1,6 +1,7 @@
 """MAT OBD2 application entry point."""
 import json
 from kivy.app import App
+from kivy.lang import Builder
 from kivy.core.window import Window
 from kivy.uix.gridlayout import GridLayout
 from kivy.metrics import dp
@@ -15,10 +16,20 @@ from tools.clio_view import sections
 from tools.clio_storage import decode_session, save_last, load_last
 from tools.elm_view import describe_capture
 from tools.clio_compare import comparison_text
-from tools.clio_uch_inventory import build_inventory
 from tools.diagnostic_sessions import recent_reports
 from tools.live_console_ui import ConsoleView
 from tools.diagnostic_cards import card, card_list
+
+Builder.load_string("""
+<TextInput>:
+    background_normal: ""
+    background_active: ""
+    background_color: .11, .16, .22, 1
+    foreground_color: .9, .93, .97, 1
+    hint_text_color: .68, .75, .83, 1
+    cursor_color: .4, .9, .86, 1
+""")
+
 
 class MatObdApp(App):
     title = "MAT OBD2"
@@ -29,6 +40,7 @@ class MatObdApp(App):
         self.current_session = None
         self.current_report = None
         self.live = ConsoleView(self.user_data_dir)
+        self.live.initialize_definitions()
         root = BoxLayout(orientation="vertical", padding=dp(16), spacing=dp(10))
         title = Label(text="MAT OBD2", font_size="29sp", bold=True,
                       size_hint_y=None, height=dp(56), halign="left")
@@ -44,7 +56,7 @@ class MatObdApp(App):
         for mode in ("connect", "full", "faults", "live", "modules", "identity"):
             self.home_button(grid, ConsoleView.TITLES[mode],
                              lambda _, action=mode: self.live.open(action), mode in ("connect", "full"))
-        self.home_button(grid, "Odczyt konfiguracji wyposażenia", self.show_equipment)
+        self.home_button(grid, "Odczyt konfiguracji wyposażenia", lambda _: self.live.open("uch"))
         self.home_button(grid, "Historia diagnostyki", self.show_history)
         for mode in ("console", "definitions"):
             self.home_button(grid, ConsoleView.TITLES[mode],
@@ -73,29 +85,6 @@ class MatObdApp(App):
         panel = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
         popup = Popup(title=title, content=panel, size_hint=(.96, .91))
         return panel, popup
-
-    def show_equipment(self, *_):
-        panel, popup = self.popup_panel("Konfiguracja wyposażenia • UCH")
-        uch = (self.current_report or {}).get("uch")
-        features = (uch or build_inventory({"schema_version": 1, "scan_state": "unsupported",
-                                           "observations": []}))["features"]
-        source = ("Symulacja" if (self.current_session or {}).get("synthetic") else "Zapis offline")
-        observations = card_list()
-        for item in features:
-            if item["status"] == "observed":
-                state = "Aktywne" if item["value"] else "Nieaktywne"
-            elif item["status"] == "unsupported":
-                state = "Nieobsługiwane w zapisanym odczycie"
-            else:
-                state = "Stan nieustalony"
-            if item["evidence"]:
-                state += f" • {source} • {item['evidence']}"
-            observations.add_widget(card(item["label"], state))
-        scroll = ScrollView(do_scroll_x=False)
-        scroll.add_widget(observations)
-        panel.add_widget(scroll)
-        ConsoleView.row(panel, (("Zamknij", popup.dismiss),))
-        popup.open()
 
     def show_history(self, *_):
         panel, popup = self.popup_panel("Historia diagnostyki")
