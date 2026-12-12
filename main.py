@@ -18,6 +18,7 @@ from tools.clio_compare import comparison_text
 from tools.clio_uch_inventory import build_inventory
 from tools.diagnostic_sessions import recent_reports
 from tools.live_console_ui import ConsoleView
+from tools.diagnostic_cards import card, card_list
 
 class MatObdApp(App):
     title = "MAT OBD2"
@@ -75,15 +76,24 @@ class MatObdApp(App):
 
     def show_equipment(self, *_):
         panel, popup = self.popup_panel("Konfiguracja wyposażenia • UCH")
-        observations = self.views.get("UCH", [])
-        if observations:
-            text = "Zapisany raport\n\n" + "\n\n".join(observations)
-        else:
-            features = build_inventory({"schema_version": 1, "scan_state": "unsupported",
-                                        "observations": []})["features"]
-            text = "Brak zweryfikowanego odczytu UCH.\n\n" + "\n".join(
-                f"{item['label']} • stan nieznany" for item in features)
-        panel.add_widget(TextInput(text=text, readonly=True))
+        uch = (self.current_report or {}).get("uch")
+        features = (uch or build_inventory({"schema_version": 1, "scan_state": "unsupported",
+                                           "observations": []}))["features"]
+        source = ("Symulacja" if (self.current_session or {}).get("synthetic") else "Zapis offline")
+        observations = card_list()
+        for item in features:
+            if item["status"] == "observed":
+                state = "Aktywne" if item["value"] else "Nieaktywne"
+            elif item["status"] == "unsupported":
+                state = "Nieobsługiwane w zapisanym odczycie"
+            else:
+                state = "Stan nieustalony"
+            if item["evidence"]:
+                state += f" • {source} • {item['evidence']}"
+            observations.add_widget(card(item["label"], state))
+        scroll = ScrollView(do_scroll_x=False)
+        scroll.add_widget(observations)
+        panel.add_widget(scroll)
         ConsoleView.row(panel, (("Zamknij", popup.dismiss),))
         popup.open()
 
