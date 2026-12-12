@@ -12,6 +12,8 @@ from tools.clio_storage import decode_session, write_atomic
 
 MAX_BYTES = 4 * 1024 * 1024
 MAX_NAMES = 2000
+MAX_PARAMETERS = 20000
+MAX_CACHE_BYTES = 16 * 1024 * 1024
 
 def local(tag):
     return tag.rsplit("}", 1)[-1]
@@ -28,8 +30,10 @@ def definition_metadata(root):
         if kind != "Data":
             continue
         name = group.attrib.get("Name", "").strip()
-        if not name or len(name) > 160 or len(parameters) >= MAX_NAMES:
+        if not name or len(name) > 160:
             continue
+        if len(parameters) >= MAX_PARAMETERS:
+            raise ValueError("Zbyt wiele parametrów w definicji")
         fields = {}
         for node in group.iter():
             if local(node.tag) not in ("Scaled", "Bytes", "Bits", "List"):
@@ -90,16 +94,24 @@ class DefinitionLibrary:
             if len(path.stem) != 64 or len(self.catalogs) >= self.max_profiles:
                 continue
             try:
-                raw = self.read(path)
+                with path.open("rb") as stream:
+                    raw = stream.read(MAX_CACHE_BYTES + 1)
+                if len(raw) > MAX_CACHE_BYTES:
+                    continue
                 row = json.loads(raw)
                 names = row["names"]
                 if (row["sha256"] == path.stem and isinstance(names, list)
                         and len(names) <= MAX_NAMES and self.count + len(names) <= self.max_names
                         and all(isinstance(n, str) and 1 <= len(n) <= 160 for n in names)):
                     metadata = row.get("parameters", [])
-                    if (not isinstance(metadata, list) or len(metadata) > MAX_NAMES
+                    if (not isinstance(metadata, list) or len(metadata) > MAX_PARAMETERS
                             or any(not isinstance(p, dict) or not isinstance(p.get("name"), str)
-                                   or not isinstance(p.get("metadata"), dict) for p in metadata)):
+                                   or len(p["name"]) > 160
+                                   or not isinstance(p.get("metadata"), dict)
+                                   or len(p["metadata"]) > 7
+                                   or any(not isinstance(k, str) or not isinstance(v, str)
+                                          or len(k) > 16 or len(v) > 120
+                                          for k, v in p["metadata"].items()) for p in metadata)):
                         continue
                     self.catalogs[path.stem] = row
             except (OSError, ValueError, TypeError, KeyError, RecursionError):
@@ -188,6 +200,18 @@ class DefinitionLibrary:
                     result.append((name, digest))
                     if len(result) >= limit:
                         return result
+        return result
+
+    def search_parameters(self, query="", limit=100):
+        needle = query.strip().casefold()
+        limit = max(0, min(100, limit))
+        result = []
+        for digest, catalog in self.catalogs.items():
+            for row in catalog.get("parameters", []):
+                if needle in row["name"].casefold() and len(result) < limit:
+                    result.append((row["name"], digest, row["metadata"]))
+                if len(result) >= limit:
+                    return result
         return result
 
     @property
