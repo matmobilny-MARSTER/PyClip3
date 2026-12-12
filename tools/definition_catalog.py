@@ -16,6 +16,31 @@ MAX_NAMES = 2000
 def local(tag):
     return tag.rsplit("}", 1)[-1]
 
+def definition_metadata(root):
+    """Extract structural metadata only; never execute imported definitions."""
+    sections = {}
+    parameters = []
+    for group in root.iter():
+        kind = local(group.tag)
+        if kind in ("Requests", "Datas", "Data", "DataItem", "Scaled", "List",
+                    "Sent", "Received", "AutoId", "Target", "Protocol", "Bytes", "Bits"):
+            sections[kind] = sections.get(kind, 0) + 1
+        if kind != "Data":
+            continue
+        name = group.attrib.get("Name", "").strip()
+        if not name or len(name) > 160 or len(parameters) >= MAX_NAMES:
+            continue
+        fields = {}
+        for node in group.iter():
+            if local(node.tag) not in ("Scaled", "Bytes", "Bits", "List"):
+                continue
+            for key in ("Unit", "Step", "Offset", "DivideBy", "Format", "Count", "Signed"):
+                value = node.attrib.get(key)
+                if value is not None and len(value) <= 120:
+                    fields[key] = value
+        parameters.append({"name": name, "metadata": fields})
+    return {"schema": 2, "sections": sections, "parameters": parameters}
+
 def import_ddt(raw):
     if not isinstance(raw, bytes) or len(raw) > MAX_BYTES:
         raise ValueError("Definicja musi mieć do 4 MiB")
@@ -43,7 +68,7 @@ def import_ddt(raw):
     if not names:
         raise ValueError("Brak nazw żądań w definicji DDT")
     return {"source": "DDT XML", "sha256": hashlib.sha256(raw).hexdigest(),
-            "names": sorted(names, key=str.casefold)}
+            "names": sorted(names, key=str.casefold), **definition_metadata(root)}
 
 def suggestions(catalog, query):
     needle = query.strip().casefold()
@@ -71,6 +96,11 @@ class DefinitionLibrary:
                 if (row["sha256"] == path.stem and isinstance(names, list)
                         and len(names) <= MAX_NAMES and self.count + len(names) <= self.max_names
                         and all(isinstance(n, str) and 1 <= len(n) <= 160 for n in names)):
+                    metadata = row.get("parameters", [])
+                    if (not isinstance(metadata, list) or len(metadata) > MAX_NAMES
+                            or any(not isinstance(p, dict) or not isinstance(p.get("name"), str)
+                                   or not isinstance(p.get("metadata"), dict) for p in metadata)):
+                        continue
                     self.catalogs[path.stem] = row
             except (OSError, ValueError, TypeError, KeyError, RecursionError):
                 continue
@@ -108,6 +138,16 @@ class DefinitionLibrary:
     def describe(self, report=None, synthetic=False):
         result = [catalog_text(), recorded_modules_text(),
                   f"Profile XML w urządzeniu: {len(self.catalogs)} • nazw: {self.count}"]
+        expanded = [c for c in self.catalogs.values() if c.get("schema") == 2]
+        result.append(f"Profile z metadanymi: {len(expanded)} • parametrów: "
+                      f"{sum(len(c.get('parameters', [])) for c in expanded)}")
+        result.append("Metadane offline — nie potwierdzają zgodności z ECU ani wyniku pomiaru.")
+        for catalog in expanded[:8]:
+            rows = catalog.get("parameters", [])
+            result.append("DDT • " + catalog["sha256"][:8] + "\n" + "\n".join(
+                str(row.get("name", "")) + " • " + ", ".join(
+                    str(k) + "=" + str(v) for k, v in row.get("metadata", {}).items())
+                for row in rows[:12] if isinstance(row, dict)))
         if self.x65 is not None:
             result.append(link_text(report, self.x65, synthetic))
         if self.ddt_codes is not None:
@@ -123,7 +163,13 @@ class DefinitionLibrary:
         catalog = import_ddt(raw)
         digest = catalog["sha256"]
         if digest in self.catalogs:
-            return False
+            if self.catalogs[digest].get("schema") == 2:
+                return False
+            # Reimport upgrades legacy name-only profiles without consuming a slot.
+            if self.folder:
+                write_atomic(self.folder / (digest + ".json"), json.dumps(catalog, ensure_ascii=False))
+            self.catalogs[digest] = catalog
+            return True
         if len(self.catalogs) >= self.max_profiles:
             raise ValueError("Osiągnięto limit definicji")
         if sum(len(c["names"]) for c in self.catalogs.values()) + len(catalog["names"]) > self.max_names:
