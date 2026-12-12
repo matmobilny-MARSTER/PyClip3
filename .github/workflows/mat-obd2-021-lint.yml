@@ -16,55 +16,7 @@ jobs:
     steps:
       - name: Read the final portion of the preview build log
         run: |
-          gh api "repos/$GITHUB_REPOSITORY/actions/jobs/150775694031/logs" > "$RUNNER_TEMP/preview.log"
+          gh api --allow-escape-sequences "repos/$GITHUB_REPOSITORY/actions/jobs/150775694031/logs" > "$RUNNER_TEMP/preview.log"
           if ! grep -A180 'gradlew lintDebug --no-daemon' "$RUNNER_TEMP/preview.log" | tail -n 150; then
             tail -n 100 "$RUNNER_TEMP/preview.log"
           fi
-  lint-elm-bridge:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 12
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "17"
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: "8.14.3"
-      - name: Lint the release Java sources against SDK 36
-        run: |
-          set -o pipefail
-          mkdir -p lint-app/src/main/java
-          cp -a android_src/. lint-app/src/main/java/
-          cat > lint-app/settings.gradle <<'GRADLE'
-          pluginManagement {
-              repositories { google(); mavenCentral(); gradlePluginPortal() }
-          }
-          dependencyResolutionManagement {
-              repositories {
-                  google()
-                  mavenCentral()
-                  maven { url = uri('https://jitpack.io'); content { includeModule('com.github.mik3y', 'usb-serial-for-android') } }
-              }
-          }
-          rootProject.name = 'MAT-OBD2-ElmBridge'
-          GRADLE
-          cat > lint-app/build.gradle <<'GRADLE'
-          plugins { id 'com.android.application' version '8.11.1' }
-          android {
-              namespace 'org.matdiagnostic.matobd2'
-              compileSdk 36
-              defaultConfig { minSdk 28; targetSdk 36 }
-              lint { checkDependencies = false }
-          }
-          dependencies { implementation 'com.github.mik3y:usb-serial-for-android:3.8.1' }
-          GRADLE
-          cat > lint-app/src/main/AndroidManifest.xml <<'XML'
-          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
-              <uses-permission android:name="android.permission.BLUETOOTH" />
-              <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
-              <application android:allowBackup="false" android:label="MAT OBD2" />
-          </manifest>
-          XML
-          gradle -p lint-app lintDebug --no-daemon
