@@ -617,6 +617,13 @@ class ConsoleView:
                                           size_hint_y=None, height=dp(42),
                                           shorten=True, shorten_from="right"))
 
+        for name, digest, metadata in self.library.search_parameters(self.entry.text, limit=30):
+            details = ", ".join(f"{key}={value}" for key, value in metadata.items())
+            self.choices.add_widget(Label(
+                text="DDT offline • " + name + " [" + digest[:8] + "]" +
+                     (" • " + details if details else ""),
+                size_hint_y=None, height=dp(42), shorten=True, shorten_from="right"))
+
     def favorite(self, *_):
         if self.busy:
             return
