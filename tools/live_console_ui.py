@@ -25,7 +25,7 @@ from kivy.uix.textinput import TextInput
 from tools.clio_storage import write_atomic
 from tools.clio_live_identity import audit_log, imported_identity_text, recorded_identity_text, recorded_modules_text
 from tools.diagnostic_sessions import LiveMeasurements, diagnostic_report, export_report, save_report
-from tools.elm_console import COMMANDS, LiveConsole, PARAMETERS
+from tools.elm_console import COMMANDS, LiveConsole, PARAMETERS, normalize
 from tools.definition_catalog import DefinitionLibrary
 from tools.definition_index import DefinitionIndex
 from tools.diagnostic_cards import card, card_list
@@ -47,6 +47,7 @@ class ConsoleView:
         self.index = DefinitionIndex(self.directory / "definitions" / "x65.sqlite")
         self.renault = RenaultDiagnostics(self.console, self.index)
         self.index_error = None
+        self.detected_modules = {}
         self.busy = False
         self.visible = False
         self.reconnecting = False
@@ -139,6 +140,11 @@ class ConsoleView:
         self.choices = BoxLayout(orientation="vertical", size_hint_y=None, spacing=dp(2))
         self.choices.bind(minimum_height=self.choices.setter("height"))
         if mode == "console":
+            targets = tuple(MODULE_LABELS[module] for module in self.detected_modules)
+            self.console_target = Spinner(text="Standard OBD2", values=("Standard OBD2", *targets),
+                                          size_hint_y=None, height=dp(42))
+            self.console_target.bind(text=self.refresh)
+            panel.add_widget(self.console_target)
             panel.add_widget(self.entry)
             scroll = ScrollView(size_hint_y=0.46, size_hint_min_y=dp(85))
             scroll.add_widget(self.choices)
@@ -401,6 +407,7 @@ class ConsoleView:
             start()
 
     def reset_connection(self):
+        self.detected_modules.clear()
         self.pause_live()
         self.console.detach()
         self.set_connection_controls(False)
@@ -443,6 +450,10 @@ class ConsoleView:
 
         def done(result):
             summary, rows = result
+            for row in rows:
+                self.detected_modules.pop(row["module"], None)
+                if row.get("plans"):
+                    self.detected_modules[row["module"]] = row
             self.output.text = summary
             if mode == "modules":
                 self.show_module_cards(rows)
@@ -854,23 +865,48 @@ class ConsoleView:
         if self.mode != "console" or self.console.transport is None:
             self.set_status("Brak połączenia z adapterem")
             return
-        command = self.entry.text
-        # Reject unsupported input on UI thread without dropping healthy transport.
-        from tools.elm_console import normalize, COMMANDS
         try:
-            if normalize(command) not in COMMANDS:
-                raise ValueError("Polecenie spoza katalogu odczytu")
+            command = normalize(self.entry.text)
+            target = self.selected_renault_module()
+            if target:
+                if command not in target["plans"]:
+                    raise ValueError("Polecenie spoza planów odczytu tego sterownika")
+
+                def decoded(rows):
+                    self.output.text = renault_summary(rows) + "\n\n" + "\n".join(
+                        "> " + frame["request"] + "\n" + frame["response"].strip()
+                        for frame in self.renault.frames)
+                    self.set_status(command + " • bieżąca sesja Renault")
+                self.work(lambda: self.renault.scan("parameter", target=target["module"], command=command),
+                          decoded, self.connection_lost)
+                return
+            if command not in COMMANDS:
+                raise ValueError("Polecenie spoza katalogu OBD2. Wybierz wcześniej zeskanowany sterownik Renault.")
         except ValueError as exc:
             self.set_status(str(exc))
             return
+
         def done(row):
             self.output.text = self.console.export()
             self.output.cursor = (0, len(self.output.text.splitlines()) - 1)
             self.set_status(row[0] + (" • ECU odpowiada" if self.console.ecu_responds else " • odpowiedź adaptera"))
         self.work(lambda: self.console.execute(command), done, self.connection_lost)
 
+    def selected_renault_module(self):
+        return next((row for module, row in self.detected_modules.items()
+                     if MODULE_LABELS[module] == self.console_target.text), None)
+
     def refresh(self, *_):
         self.choices.clear_widgets()
+        target = self.selected_renault_module()
+        if target:
+            query = self.entry.text.casefold().strip()
+            for code, name in target["plans"].items():
+                if query in (code + " " + name).casefold():
+                    button = Button(text=code + "  " + name, size_hint_y=None, height=dp(40))
+                    button.bind(on_release=lambda _button, c=code: setattr(self.entry, "text", c))
+                    self.choices.add_widget(button)
+            return
         for code, label, _unit in self.console.suggestions(self.entry.text):
             mark = "* " if code in self.console.favorites else ""
             button = Button(text=mark + code + "  " + label, size_hint_y=None, height=dp(40))
@@ -906,7 +942,8 @@ class ConsoleView:
 
     def copy_log(self, *_):
         if not self.busy:
-            Clipboard.copy((self.last_error + '\n' if self.last_error else '') + self.console.export())
+            text = self.output.text if self.selected_renault_module() else self.console.export()
+            Clipboard.copy((self.last_error + '\n' if self.last_error else '') + text)
             self.set_status("Skopiowano log")
 
     def clear(self, *_):

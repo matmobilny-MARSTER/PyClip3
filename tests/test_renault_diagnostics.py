@@ -7,6 +7,8 @@ from zipfile import ZipFile
 from tools.definition_index import DefinitionIndex
 from tools.elm_console import LiveConsole, decode
 from tools.renault_diagnostics import RenaultDiagnostics, RenaultResponseError, positive_response, uch_feature_rows
+from tools.virtual_ecu.elm_sim import ElmSession
+from tools.virtual_ecu.replay import Replay
 
 # Synthetic transport fixture. It models the STD_A layout and a two-byte UCH
 # payload so that protocol handling can be tested independently of OEM files.
@@ -15,9 +17,12 @@ ECULIST = """<Index><Function Address="38"><Target href="UCH___X65_Phase_2_Soft4
 </Target></Function></Index>"""
 DDT = """<ECU><AutoIdent DiagVersion="4" Supplier="C9F" Soft="0004" Version="0007"/>
 <Datas><Data Name="CAR Client activé"><Bits count="1"><List>
+<Item Value="0" Text="non"/><Item Value="1" Text="oui"/></List></Bits></Data>
+<Data Name="Autorisation condamnation en roulant"><Bits count="1"><List>
 <Item Value="0" Text="non"/><Item Value="1" Text="oui"/></List></Bits></Data></Datas>
 <Requests Endian="Big"><Request Name="Read configuration"><Sent><SentBytes>21D0</SentBytes></Sent>
-<Received MinBytes="4"><DataItem Name="CAR Client activé" FirstByte="3"/></Received></Request>
+<Received MinBytes="4"><DataItem Name="CAR Client activé" FirstByte="3"/>
+<DataItem Name="Autorisation condamnation en roulant" FirstByte="3"/></Received></Request>
 <Request Name="Write configuration"><Sent><SentBytes>3BD0FF</SentBytes></Sent>
 <Received/></Request></Requests></ECU>"""
 IDENTIFICATION = "61 80 82 00 23 40 45 04 43 39 46 00 00 00 00 00 00 04 00 07 00 00 00 00 00 00"
@@ -28,7 +33,7 @@ class ScriptedAdapter:
         self.commands = []
         self.responses = {"ATZ": "ELM327 v1.5", "ATI": "ELM327 v1.5",
                           "0100": "41 00 BE 3E B8 11", "ATDPN": "5", "ATFI": "BUS INIT: OK",
-                          "10C0": "50 C0", "2180": IDENTIFICATION, "21D0": "61 D0 80 00"}
+                          "81": "C1", "10C0": "50 C0", "2180": IDENTIFICATION, "21D0": "61 D0 80 00"}
         self.responses.update(changes or {})
 
     def query(self, command):
@@ -67,7 +72,7 @@ class RenaultTests(unittest.TestCase):
         return row
 
     def test_addressed_exact_identity_and_uch_config(self):
-        self.assertEqual(self.index.coverage(), (1, 1, 1))
+        self.assertEqual(self.index.coverage(), (2, 1, 1))
         data = self.run_uch()
         self.assertEqual(data["clip"]["profile_id"], "5002")
         self.assertEqual(self.index.candidates(data["identity"], "01"), [])
@@ -82,6 +87,11 @@ class RenaultTests(unittest.TestCase):
         self.assertNotIn("plans", row)
         self.assertEqual(row["values"], [])
 
+    def test_slow_initialization_on_fast_failure(self):
+        row = self.run_uch({"ATFI": "BUS INIT: ERROR"})
+        self.assertEqual(row["clip"]["profile_id"], "5002")
+        self.assertEqual(uch_feature_rows(row["values"])[0]["state"], "Aktywna")
+
     def test_timeout_and_unsupported_configuration(self):
         for response, state in (("NO DATA", "Błąd odczytu"), ("7F 21 31", "Nieobsługiwana"),
                                 ("61 D0 80", "Błąd odczytu")):
@@ -95,6 +105,31 @@ class RenaultTests(unittest.TestCase):
         for frame in ("7F 21 78", "BUS ERROR", "61 80 03\r61 80 04", "61 01 000"):
             with self.assertRaises(RenaultResponseError):
                 positive_response("2180", frame, b"\x61\x80")
+
+    def test_elm_simulator_addressing_and_recorded_obd_sample(self):
+        class Transport:
+            def __init__(self):
+                # The OBD sample is a captured Clio II response. The UCH fixture is synthetic.
+                trace = Replay({"version": 1, "samples": [
+                    {"command": "0100", "response": "41 00 BE 3E B8 11"},
+                    {"command": "0100", "response": "41 00 BE 3E B8 11"},
+                    {"command": "010C", "response": "41 0C 0B A8"},
+                ]})
+                self.elm = ElmSession(replay=trace, kwp={"26": {"2180": IDENTIFICATION,
+                                                                "21D0": "61 D0 80 00"}})
+
+            def query(self, command):
+                return self.elm.reply(command).decode("ascii").removesuffix(">")
+
+        console = LiveConsole()
+        console.attach(Transport())
+        self.assertEqual(console.sample("010C"), 746)
+        engine = RenaultDiagnostics(console, self.index)
+        rows = engine.scan()
+        self.assertEqual(len(rows), 7)
+        self.assertEqual(rows[2]["clip"]["profile_id"], "5002")
+        self.assertTrue(all(not row.get("clip") for row in rows if row["module"] != "uch"))
+        self.assertTrue(console.ecu_responds)
 
     def test_std_a_faults_require_complete_record_count(self):
         engine = RenaultDiagnostics(LiveConsole(), self.index)

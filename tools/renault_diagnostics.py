@@ -14,6 +14,7 @@ MODULES = {
 }
 UCH_FIELDS = {
     "CAR Client activé": "auto_lock",
+    "Autorisation condamnation en roulant": "auto_lock",
     "Autorisation recondamnation automatique": "auto_relock",
     "Plafonnier temporisé": "courtesy_light",
     "Cadencement variable autorisé": "variable_wipers",
@@ -23,6 +24,7 @@ UCH_FIELDS = {
 }
 UCH_CONFIG = "21D0"
 UCH_PROFILE = "UCH___X65_Phase_2_Soft4.1a5.2"
+SESSION_REJECTED = {0x11, 0x12, 0x31}
 NRC = {0x11: "Usługa nieobsługiwana", 0x12: "Żądanie nieobsługiwane",
        0x21: "Sterownik zajęty", 0x22: "Niespełnione warunki odczytu",
        0x31: "Żądanie poza zakresem", 0x33: "Brak dostępu",
@@ -83,10 +85,19 @@ def uch_feature_rows(values=(), failure=None):
         if key and isinstance(value["value"], str):
             option = value["value"].strip().casefold()
             if option in ("oui", "non"):
-                observed[key] = "Aktywna" if option == "oui" else "Nieaktywna"
-    return [{"name": label, "state": observed.get(feature, failure if feature in UCH_FIELDS.values() and failure
-                                                  else "Niezweryfikowana")}
-            for feature, (label, _) in UCH_FEATURES.items()]
+                observed.setdefault(key, []).append(option == "oui")
+    rows = []
+    for feature, (label, _) in UCH_FEATURES.items():
+        flags = observed.get(feature, [])
+        state = "Niezweryfikowana"
+        if False in flags:
+            state = "Nieaktywna"
+        elif flags and (feature != "auto_lock" or len(flags) == 2):
+            state = "Aktywna"
+        elif failure and feature in UCH_FIELDS.values():
+            state = failure
+        rows.append({"name": label, "state": state})
+    return rows
 
 
 def read_description(plan):
@@ -111,7 +122,7 @@ class RenaultDiagnostics:
     def configure(self, command, expected=("OK",)):
         response = self.console._query(command)
         lines = [line.upper() for line in response_lines(command, response)]
-        if command == "ATFI" and not lines:
+        if command in ("ATFI", "ATSI") and not lines:
             lines = [line.strip().upper() for line in response.replace("\r", "\n").split("\n")
                      if line.strip().upper() == "BUS INIT: OK"]
         if len(lines) != 1 or lines[0] not in expected:
@@ -131,18 +142,35 @@ class RenaultDiagnostics:
                 if transport:
                     self.console.attach(transport)
 
-    def connect_ecu(self, address):
+    def start_iso(self, address, fast):
         self.configure("ATPC")
-        for cmd in ("ATSP5", "ATSH81" + address + "F1", "ATIB10", "ATSTFA", "ATAT0"):
+        for cmd in ("ATSP5" if fast else "ATSP4", "ATSH81" + address + "F1",
+                    "ATIB10", "ATSTFA", "ATAT0"):
             self.configure(cmd)
-        self.configure("ATFI", ("OK", "BUS INIT: OK"))
+        if not fast:
+            self.configure("ATIIA" + address)
+        self.configure("ATFI" if fast else "ATSI", ("OK", "BUS INIT: OK"))
+        try:
+            self.request("81", address, "C1")
+        except RenaultResponseError:
+            # ELM may already have opened the bus during FI/SI.
+            pass
         try:
             self.request("10C0", address, "50C0")
         except RenaultResponseError as exc:
-            if exc.nrc not in (0x11, 0x12, 0x31):
+            if exc.nrc is not None and exc.nrc not in SESSION_REJECTED:
                 raise
-            # Some STD_A ECUs allow read-identification in the default session.
+            # A complete identification can also arrive in the default session.
         return self.request("2180", address, "6180")
+
+    def connect_ecu(self, address):
+        try:
+            return self.start_iso(address, fast=True)
+        except RenaultResponseError as fast:
+            try:
+                return self.start_iso(address, fast=False)
+            except RenaultResponseError as slow:
+                raise RenaultResponseError(f"Fast Init: {fast} • Slow Init: {slow}", slow.nrc) from slow
 
     def read_module(self, module, address, mode, selection=None):
         row = {"module": module, "address": address, "status": "", "values": [], "errors": []}
@@ -180,7 +208,7 @@ class RenaultDiagnostics:
             except RenaultResponseError as exc:
                 row["errors"].append(f"{command} • {exc}")
                 if mode == "uch":
-                    row["uch_error"] = ("Nieobsługiwana" if exc.nrc in (0x11, 0x12, 0x31)
+                    row["uch_error"] = ("Nieobsługiwana" if exc.nrc in SESSION_REJECTED
                                         else "Błąd odczytu")
             except (ValueError, sqlite3.Error) as exc:
                 row["errors"].append(f"{command} • {exc}")

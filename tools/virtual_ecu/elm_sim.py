@@ -1,5 +1,6 @@
 """Offline synthetic ELM/OBD emulator. No hardware transport or ECU writes."""
 import argparse
+import re
 import socketserver
 import time
 from dataclasses import dataclass
@@ -22,10 +23,11 @@ PROFILES = {
     "fault": Profile(800, 0, 95, "43 01 30 00 00"),
 }
 class ElmSession:
-    def __init__(self, scenario="idle", replay=None):
+    def __init__(self, scenario="idle", replay=None, kwp=None):
         self.profile = PROFILES.get(scenario, PROFILES["idle"])
         self.scenario = scenario
         self.replay = replay.cursor() if replay is not None else None
+        self.kwp = kwp
         self.reset()
 
     def reset(self):
@@ -35,6 +37,28 @@ class ElmSession:
         self.headers = False
         self.previous = ""
         self.protocol = "0"
+        self.address = None
+        self.started = False
+
+    def kwp_reply(self, command):
+        if command in ("ATPC", "ATSP4", "ATSP5"):
+            self.started = False
+            if command != "ATPC":
+                self.protocol = command[-1]
+            return "OK"
+        if re.fullmatch(r"ATSH81[0-9A-F]{2}F1", command):
+            self.address = command[6:8]
+            return "OK"
+        if command in ("ATFI", "ATSI"):
+            self.started = self.address in self.kwp and self.protocol == ("5" if command == "ATFI" else "4")
+            return "BUS INIT: OK" if self.started else "BUS INIT: ERROR"
+        if command in ("ATIB10", "ATSTFA", "ATAT0") or re.fullmatch(r"ATIIA[0-9A-F]{2}", command):
+            return "OK"
+        if re.fullmatch(r"81|10C0|17FF00|21[0-9A-F]{2}|22[0-9A-F]{4}", command):
+            if not self.started:
+                return "NO DATA"
+            return self.kwp[self.address].get(command, {"81": "C1", "10C0": "50 C0"}.get(command, "NO DATA"))
+        return None
 
     def reply(self, raw):
         cmd = "".join(raw.upper().split())
@@ -65,6 +89,8 @@ class ElmSession:
             answer = "A5"
         elif cmd == "ATRV":
             answer = "13.8V"
+        elif self.kwp is not None and (frame := self.kwp_reply(cmd)) is not None:
+            answer = frame
         else:
             p = self.profile
             rpm = p.rpm * 4
@@ -100,7 +126,7 @@ WIRE_FAULTS = ("none", "delay", "fragment", "truncate", "disconnect", "malformed
 
 class Handler(socketserver.BaseRequestHandler):
     def handle(self):
-        session = ElmSession(self.server.scenario, self.server.replay)
+        session = ElmSession(self.server.scenario, self.server.replay, self.server.kwp)
         self.request.settimeout(15)
         buf = bytearray()
         try:
@@ -142,7 +168,7 @@ class Handler(socketserver.BaseRequestHandler):
 class Server(socketserver.ThreadingTCPServer):
     allow_reuse_address = True
     daemon_threads = True
-    def __init__(self, port=0, scenario="idle", wire_fault="none", delay_seconds=0.25, replay=None):
+    def __init__(self, port=0, scenario="idle", wire_fault="none", delay_seconds=0.25, replay=None, kwp=None):
         if scenario not in (*PROFILES, "no-data", "bus-error"):
             raise ValueError("unknown scenario")
         if wire_fault not in WIRE_FAULTS:
@@ -151,6 +177,7 @@ class Server(socketserver.ThreadingTCPServer):
             raise ValueError("delay out of range")
         self.scenario = scenario
         self.replay = replay
+        self.kwp = kwp
         self.wire_fault = wire_fault
         self.delay_seconds = delay_seconds
         super().__init__(("127.0.0.1", port), Handler)

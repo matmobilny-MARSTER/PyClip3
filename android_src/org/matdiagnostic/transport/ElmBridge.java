@@ -37,7 +37,7 @@ public final class ElmBridge {
     private static final Set<String> ALLOWED = new java.util.HashSet<>(
         java.util.Arrays.asList("ATI", "ATRV", "ATDP", "ATDPN",
             "ATZ", "ATE0", "ATL0", "ATH0", "ATSP0", "03", "07", "0900", "0902", "0904",
-            "ATPC", "ATSP5", "ATIB10", "ATSTFA", "ATAT0", "ATFI", "10C0", "17FF00"));
+            "ATPC", "ATSP5", "ATSP4", "ATIB10", "ATSTFA", "ATAT0", "ATFI", "ATSI", "81", "10C0", "17FF00"));
     private static final ScheduledExecutorService CONNECT_TIMER =
         Executors.newSingleThreadScheduledExecutor(r -> {
             Thread thread = new Thread(r, "ELM RFCOMM timeout");
@@ -133,7 +133,7 @@ public final class ElmBridge {
     public synchronized String query(String command) throws Exception {
         if (command == null || (!ALLOWED.contains(command)
                 && !command.matches("01[0-9A-F]{2}|21[0-9A-F]{2}|22[0-9A-F]{4}")
-                && !command.matches("ATSH81(7A|01|26|2C|04|51|29)F1")))
+                && !command.matches("(ATSH81(7A|01|26|2C|04|51|29)F1|ATIIA(7A|01|26|2C|04|51|29))")))
             throw new IOException("Niedozwolone polecenie diagnostyczne");
         if (socket == null && port == null) throw new IOException("Brak połączenia z adapterem");
         boolean vehicleQuery = !command.startsWith("AT");
