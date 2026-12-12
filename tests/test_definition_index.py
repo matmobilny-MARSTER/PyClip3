@@ -22,7 +22,8 @@ XML = """<ECU xmlns="urn:fixture">
 </Datas>
 <Requests Endian="Big">
   <Request Name="Read values"><Sent><SentBytes>2101</SentBytes></Sent>
-    <Received MinBytes="9"><DataItem Name="Pressure" FirstByte="3"/>
+    <Received MinBytes="9"><ReplyBytes>610100000000004141</ReplyBytes>
+      <DataItem Name="Pressure" FirstByte="3"/>
       <DataItem Name="Doors" FirstByte="5" BitOffset="2"/>
       <DataItem Name="Counter" FirstByte="6" Endian="Little"/>
       <DataItem Name="Text" FirstByte="8"/>

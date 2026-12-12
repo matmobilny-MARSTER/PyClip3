@@ -97,8 +97,10 @@ def request_row(request, default_endian):
             and not any(tag(item) == "dataitem" for item in sent)
             and child(received, "shiftbytescount") is None):
         expected = ("61" if raw.startswith("21") else "62") + raw[2:]
+        # DDT ReplyBytes may contain a complete simulation sample. Only the
+        # service and identifier can be required in a recorded response.
         if not explicit or prefix.startswith(expected):
-            prefix = prefix or expected
+            prefix = expected
         else:
             prefix = ""
     else:
