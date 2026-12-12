@@ -1,14 +1,17 @@
 package org.matdiagnostic.transport;
 
+import android.Manifest;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
 import android.bluetooth.BluetoothManager;
 import android.bluetooth.BluetoothSocket;
 import android.hardware.usb.UsbManager;
 import android.hardware.usb.UsbDeviceConnection;
+import android.os.Build;
 import com.hoho.android.usbserial.driver.UsbSerialDriver;
 import com.hoho.android.usbserial.driver.UsbSerialPort;
 import com.hoho.android.usbserial.driver.UsbSerialProber;
@@ -50,6 +53,11 @@ public final class ElmBridge {
     public ElmBridge(Context context) { this.context = context.getApplicationContext(); }
 
     private BluetoothAdapter adapter() throws IOException {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                && context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)
+                    != PackageManager.PERMISSION_GRANTED) {
+            throw new IOException("Zezwól aplikacji na dostęp do urządzeń Bluetooth");
+        }
         BluetoothManager manager = (BluetoothManager) context.getSystemService(Context.BLUETOOTH_SERVICE);
         BluetoothAdapter adapter = manager == null ? null : manager.getAdapter();
         if (adapter == null || !adapter.isEnabled()) throw new IOException("Włącz Bluetooth w ustawieniach Androida");
@@ -64,8 +72,12 @@ public final class ElmBridge {
 
     public String[] pairedBluetooth() throws IOException {
         ArrayList<String> result = new ArrayList<>();
-        for (BluetoothDevice device : adapter().getBondedDevices())
-            result.add(device.getAddress() + " | " + device.getName());
+        try {
+            for (BluetoothDevice device : adapter().getBondedDevices())
+                result.add(device.getAddress() + " | " + device.getName());
+        } catch (SecurityException e) {
+            throw new IOException("Android cofnął dostęp do urządzeń Bluetooth", e);
+        }
         return result.toArray(new String[0]);
     }
 
@@ -80,11 +92,11 @@ public final class ElmBridge {
 
     public synchronized void connectBluetooth(String address) throws IOException {
         close();
-        BluetoothAdapter a = adapter();
-        BluetoothDevice device = a.getRemoteDevice(address);
-        if (device.getBondState() != BluetoothDevice.BOND_BONDED)
-            throw new IOException("Sparuj adapter w ustawieniach Androida");
         try {
+            BluetoothAdapter a = adapter();
+            BluetoothDevice device = a.getRemoteDevice(address);
+            if (device.getBondState() != BluetoothDevice.BOND_BONDED)
+                throw new IOException("Sparuj adapter w ustawieniach Androida");
             BluetoothSocket connecting = device.createRfcommSocketToServiceRecord(SPP);
             socket = connecting;
             ScheduledFuture<?> timeout = CONNECT_TIMER.schedule(() -> {
@@ -97,7 +109,13 @@ public final class ElmBridge {
             }
             input = connecting.getInputStream();
             output = connecting.getOutputStream();
-        } catch (IOException | RuntimeException e) { close(); throw e; }
+        } catch (SecurityException e) {
+            close();
+            throw new IOException("Android cofnął dostęp do urządzeń Bluetooth", e);
+        } catch (IOException | RuntimeException e) {
+            close();
+            throw e;
+        }
     }
 
     public synchronized void connectUsb(int id, int baud) throws Exception {
