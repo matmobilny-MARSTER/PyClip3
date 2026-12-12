@@ -8,6 +8,7 @@ from tools.obd_parameters import MASKS, PARAMETERS, STATUS, describe_status, num
 
 CATALOG = (
     ("ATI", "Identyfikacja adaptera", ""),
+    ("STI", "Identyfikacja firmware ST (jeśli obsługiwana)", ""),
     ("ATRV", "Napięcie zasilania", "V"),
     ("ATDP", "Opis protokołu", ""),
     ("ATDPN", "Numer protokołu", ""),
@@ -49,6 +50,30 @@ def mode01_payload(command, response):
     if data and data.startswith(bytes((0x41, int(command[2:], 16)))):
         return data[2:]
     return None
+
+
+def adapter_family(identity="", device_label=""):
+    """Classification of reported strings, not authentication of hardware."""
+    reported = (str(identity) + " " + str(device_label)).casefold()
+    if "vlinker" in reported or "vgate" in reported:
+        return "Vgate/vLinker (deklarowany)"
+    if "obdlink" in reported or re.search(r"\bstn\d+", reported):
+        return "OBDLink/STN (deklarowany)"
+    if "elm327" in reported or "elm329" in reported:
+        return "ELM (deklarowany)"
+    return "Nieustalony adapter"
+
+
+def st_firmware(command, response):
+    lines = response_lines(command, response)
+    if len(lines) != 1 or lines[0].upper() in ADAPTER_ERRORS or lines[0].upper() == "OK":
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._+()/\-]{0,127}", lines[0]):
+        return None
+    # Accept an explicit firmware identifier, not arbitrary text or hexadecimal ECU frames.
+    if not re.search(r"(?i)\b(?:STN\d+|vlinker|vgate|obdlink|v\d+\.\d+)", lines[0]):
+        return None
+    return lines[0]
 
 
 def normalize(command):
@@ -110,6 +135,9 @@ def decode(command, response, protocol=None):
     if command not in COMMANDS and not re.fullmatch(r"01[0-9A-F]{2}", command):
         return "Brak zaufanej definicji"
     lines = response_lines(command, response)
+    if command == "STI":
+        firmware = st_firmware(command, response)
+        return firmware if firmware is not None else "Brak potwierdzonej odpowiedzi STI"
     if command.startswith("AT"):
         lines = list(dict.fromkeys(lines))
     if command in ("0902", "0904") and len(lines) > 1:
@@ -175,10 +203,16 @@ class LiveConsole:
         self.protocol = None
         self.ecu_responds = False
         self.lock = RLock()
+        self.adapter_label = ""
+        self.adapter_identity = ""
+        self.st_identity = None
 
-    def attach(self, transport):
+    def attach(self, transport, device_label=""):
         with self.lock:
             self.transport = transport
+            self.adapter_label = str(device_label)[:256]
+            self.adapter_identity = ""
+            self.st_identity = None
             self.protocol = None
             self.ecu_responds = False
             try:
@@ -193,6 +227,7 @@ class LiveConsole:
                 identity = self.execute("ATI")[3]
                 if not identity or identity.startswith(("Status adaptera:", "Odpowiedź wielowierszowa")):
                     raise ValueError("Brak identyfikacji adaptera ELM327")
+                self.adapter_identity = identity
                 self.probe()
                 return identity
             except Exception:
@@ -202,6 +237,9 @@ class LiveConsole:
     def detach(self):
         with self.lock:
             self.transport = None
+            self.adapter_label = ""
+            self.adapter_identity = ""
+            self.st_identity = None
             self.protocol = None
             self.ecu_responds = False
 
@@ -213,6 +251,13 @@ class LiveConsole:
         if self.ecu_responds and protocol:
             self.execute("ATDPN")
         return row
+
+    def adapter_description(self):
+        with self.lock:
+            family = adapter_family(self.adapter_identity, self.adapter_label)
+            if self.st_identity:
+                family += " • STI: " + self.st_identity
+            return family
 
     def protocol_label(self):
         code = (self.protocol or "").removeprefix("A")
@@ -253,6 +298,8 @@ class LiveConsole:
             response = self._query(command)
             label = COMMANDS.get(command, (command, "PID " + command[2:]))[1]
             decoded = decode(command, response, self.protocol)
+            if command == "STI":
+                self.st_identity = st_firmware(command, response)
             if command == "ATDPN":
                 code = decoded.upper()
                 self.protocol = code if re.fullmatch(r"A?[1-9A-C]", code) else None

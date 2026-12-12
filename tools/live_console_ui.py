@@ -376,7 +376,7 @@ class ConsoleView:
                     self.bridge.connectBluetooth(identifier)
                 else:
                     self.bridge.connectUsb(int(identifier), baud)
-                return self.console.attach(self.bridge)
+                return self.console.attach(self.bridge, value if kind == "Bluetooth" else "")
             except Exception:
                 self.bridge.close()
                 raise
@@ -389,7 +389,7 @@ class ConsoleView:
             self.reconnecting = False
             self.set_status("ECU odpowiada • " + self.console.protocol_label() if self.console.ecu_responds
                             else "ELM327 połączony • ECU nie odpowiedziało")
-            self.output.text = "Adapter: " + identity
+            self.output.text = "Adapter: " + identity + "\n" + self.console.adapter_description()
             self.run_current()
 
         def failed():

@@ -1,5 +1,5 @@
 import unittest
-from tools.elm_console import LiveConsole, normalize, decode, CATALOG
+from tools.elm_console import LiveConsole, normalize, decode, CATALOG, adapter_family, st_firmware
 from tools.definition_catalog import import_ddt, suggestions, DefinitionLibrary
 
 class FixtureTransport:
@@ -12,6 +12,28 @@ class FixtureTransport:
 class ConsoleTests(unittest.TestCase):
     def setUp(self):
         self.console = LiveConsole()
+
+    def test_adapter_family_is_declared_not_authenticated(self):
+        self.assertIn("Vgate/vLinker", adapter_family("ELM327 v2.2", "vLinker MC"))
+        self.assertIn("ELM", adapter_family("ELM327 v1.5"))
+        self.assertIn("Nieustalony", adapter_family("unknown"))
+
+    def test_st_firmware_is_strict(self):
+        self.assertEqual(st_firmware("STI", "STI\rSTN2232 v5.10.3\r"), "STN2232 v5.10.3")
+        for response in ("?", "OK", "NO DATA", "41 0C 0B A8", "STN2232\rERROR"):
+            self.assertIsNone(st_firmware("STI", response))
+
+    def test_sti_explicit_read_and_reset(self):
+        class Transport:
+            def query(self, command):
+                if command != "STI":
+                    raise AssertionError(command)
+                return "STN2232 v5.10.3"
+        self.console.transport = Transport()
+        self.assertEqual(self.console.execute("STI")[3], "STN2232 v5.10.3")
+        self.assertIn("STN2232", self.console.adapter_description())
+        self.console.detach()
+        self.assertIsNone(self.console.st_identity)
 
     def test_normalize(self):
         self.assertEqual(normalize(" 01 0c "), "010C")

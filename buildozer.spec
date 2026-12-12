@@ -25,6 +25,7 @@ android.add_gradle_repositories = maven { url 'https://jitpack.io' }
 android.enable_androidx = True
 p4a.branch = v2026.05.09
 p4a.bootstrap = sdl2
+p4a.hook = %(source.dir)s/tools/p4a_runtime_fix.py
 
 [buildozer]
 log_level = 2
