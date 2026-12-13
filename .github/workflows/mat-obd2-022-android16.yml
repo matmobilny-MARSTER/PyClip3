@@ -1,0 +1,86 @@
+name: MAT OBD2 0.2.2 Android 16 installation
+on:
+  push:
+    branches: [ci/mat-obd2-022-android16]
+    paths: ['.github/workflows/mat-obd2-022-android16.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  install-and-launch:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      APK_RUN_ID: "49102386876"
+      APK_COMMIT: 19ad14c097de983e24a038cbc1ab8bd4873cb92c
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Fetch and verify the release candidate
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/mat-apk"
+          for attempt in $(seq 1 70); do
+            status=$(gh api "repos/$GH_REPO/actions/runs/$APK_RUN_ID")
+            test "$(jq -r .head_sha <<< "$status")" = "$APK_COMMIT"
+            if [ "$(jq -r .status <<< "$status")" = completed ]; then
+              test "$(jq -r .conclusion <<< "$status")" = success
+              break
+            fi
+            test "$attempt" -lt 70
+            sleep 15
+          done
+          gh run download "$APK_RUN_ID" --name "MAT-OBD2-live-arm64-$APK_RUN_ID" --dir "$RUNNER_TEMP/mat-apk"
+          cd "$RUNNER_TEMP/mat-apk"
+          sha256sum -c SHA256SUMS.txt
+      - name: Enable the Android virtual machine
+        run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - name: Prepare the installation test
+        run: |
+          cat > "$RUNNER_TEMP/mat-install.sh" <<'SH'
+          set -euo pipefail
+          cd "$RUNNER_TEMP/mat-apk"
+          apk=$(find . -maxdepth 1 -name '*.apk' -print -quit)
+          test -n "$apk"
+          sdkmanager --install 'build-tools;36.0.0'
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          if [[ "$apk" = *-unsigned.apk ]]; then
+            aosp=https://android.googlesource.com/platform/build/+/refs/tags/android-16.0.0_r1/target/product/security
+            for name in testkey.pk8 testkey.x509.pem; do
+              curl -fsSL --retry 3 "$aosp/$name?format=TEXT" | base64 --decode > "$name"
+            done
+            "$signer" sign --key testkey.pk8 --cert testkey.x509.pem --out emulator-only.apk "$apk"
+            apk=emulator-only.apk
+          fi
+          "$signer" verify --print-certs "$apk"
+          test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 36
+          adb shell getprop ro.product.cpu.abilist | grep -F arm64-v8a
+          adb shell getconf PAGESIZE
+          adb install "$apk"
+          package=org.matdiagnostic.matobd2
+          adb shell am start -W -n "$package/org.kivy.android.PythonActivity"
+          sleep 12
+          pid=$(adb shell pidof "$package" | tr -d '\r')
+          test -n "$pid"
+          adb shell dumpsys package "$package" | grep -F 'versionName=0.2.2'
+          adb shell dumpsys package "$package" | grep -F 'versionCode=1028203'
+          adb shell dumpsys activity activities | grep -i resumed | grep -F "$package"
+          adb logcat -d --pid="$pid" > "$RUNNER_TEMP/mat-startup.log"
+          if grep -Eq 'FATAL EXCEPTION|Traceback \(most recent call last\)' "$RUNNER_TEMP/mat-startup.log"; then
+            tail -100 "$RUNNER_TEMP/mat-startup.log"
+            exit 1
+          fi
+          SH
+      - name: Install and launch the ARM64 candidate on Android 16
+        uses: reactivecircus/android-emulator-runner@4c44018e59b437e86cdfc41da381398f93ed8808
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_5
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
+          disable-animations: true
+          emulator-boot-timeout: 600
+          script: bash "$RUNNER_TEMP/mat-install.sh"
