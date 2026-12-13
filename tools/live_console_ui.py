@@ -836,7 +836,7 @@ class ConsoleView:
             finished = monotonic()
             self.live_period = self.measurements.poll_delay(
                 self.console.profile.minimum_poll_seconds, self.live_period, finished - now,
-                value is not None)
+                any(value is not None for value in values.values()))
             self.live_next = finished + max(self.live_period, 4.0 if target else 0)
             for name in commands if target else (command,):
                 value = values.get(name)
