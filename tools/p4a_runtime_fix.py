@@ -60,6 +60,13 @@ def patch_generated_runtime(dist):
     service = java / "org/kivy/android/PythonService.java"
     if service.exists():
         text = service.read_text(encoding="utf-8")
+        # This application declares no Python services or sticky restart intents.
+        text = omit(text, "        // intent is null if OS restarts a STICKY service",
+                    "        startIntent = intent;")
+        text = text.replace("        startIntent = intent;", """        if (intent == null) {
+            return START_NOT_STICKY;
+        }
+        startIntent = intent;""", 1) if "if (intent == null)" not in text else text
         text = omit(text, "        boolean serviceStartAsForeground =", "        pythonServiceArgument =")
         text = omit(text, "        if (serviceStartAsForeground)", "        return startType();")
         text = omit(text, "    protected void doStartForeground(", "    @Override\n    public void onDestroy()")
@@ -79,11 +86,17 @@ def patch_generated_runtime(dist):
                       "", text, flags=re.MULTILINE)
         text = text.replace("        shutdownBluetooth();\n", "")
         text = text.replace("        if (bluetooth) {\n            initializeBluetooth();\n        }\n", "")
-        text = text.replace("        mContext.registerReceiver(mUsbBroadcast, filter);", """        if (Build.VERSION.SDK_INT >= 33) {
+        # ContextCompat restricts the permission callback on API 28–32 as well.
+        legacy_receiver = """        if (Build.VERSION.SDK_INT >= 33) {
             mContext.registerReceiver(mUsbBroadcast, filter, Context.RECEIVER_NOT_EXPORTED);
         } else {
             mContext.registerReceiver(mUsbBroadcast, filter);
-        }""") if "Context.RECEIVER_NOT_EXPORTED" not in text else text
+        }"""
+        text = text.replace(legacy_receiver, "        mContext.registerReceiver(mUsbBroadcast, filter);")
+        text = text.replace("        mContext.registerReceiver(mUsbBroadcast, filter);",
+                            """        androidx.core.content.ContextCompat.registerReceiver(
+                mContext, mUsbBroadcast, filter, androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED);""")
+        text = text.replace("        spedit.commit();", "        spedit.apply();")
         hid.write_text(text, encoding="utf-8")
         (sdl / "HIDDeviceBLESteamController.java").unlink(missing_ok=True)
 
@@ -97,16 +110,31 @@ def patch_generated_runtime(dist):
     hardware = java / "org/renpy/android/Hardware.java"
     if hardware.exists():
         text = hardware.read_text(encoding="utf-8")
-        if "android.permission.ACCESS_WIFI_STATE" not in text:
-            text = text.replace("                        latestResult = w.getScanResults(); // Returns a <list> of scanResults",
-                                '''                        if (c.checkSelfPermission("android.permission.ACCESS_WIFI_STATE")
-                                == android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                            latestResult = w.getScanResults();
-                        }''')
-            text = text.replace("        final NetworkInfo activeNetwork =", '''        if (context.checkSelfPermission("android.permission.ACCESS_NETWORK_STATE")
-                != android.content.pm.PackageManager.PERMISSION_GRANTED) return false;
-        final NetworkInfo activeNetwork =''')
+        # Diagnostics uses paired Bluetooth and USB host, with no Wi-Fi or location I/O.
+        text = re.sub(r"^    /\*\* Scan WiFi networks \*/.*(?=^})", "", text,
+                      flags=re.MULTILINE | re.DOTALL)
+        text = re.sub(r"^import android\.(?:net\.[\w.]+|content\.(?:BroadcastReceiver|Intent|IntentFilter));\n",
+                      "", text, flags=re.MULTILINE)
         hardware.write_text(text, encoding="utf-8")
+
+    audio = sdl / "SDLAudioManager.java"
+    if audio.exists():
+        text = audio.read_text(encoding="utf-8")
+        # Keep SDL's JNI methods and playback path. There is no microphone input.
+        text = omit(text, "        if (isCapture) {\n            if (mAudioRecord == null)",
+                    "        if (mAudioTrack == null)")
+        text = text.replace("        }\n        results[3] = desiredFrames;", "        results[3] = desiredFrames;")
+        text = text.replace("        return open(true, sampleRate, audioFormat, desiredChannels, desiredFrames, deviceId);",
+                            '        Log.w(TAG, "Audio capture is unavailable");\n        return null;')
+        text = re.sub(r"(    public static int captureRead\w+Buffer\([^\n]+\{\n).*?^    }",
+                      r"\1        return -1;\n    }", text, flags=re.MULTILINE | re.DOTALL)
+        text = re.sub(r"(    public static void captureClose\(\) \{\n).*?^    }",
+                      r"\1    }", text, flags=re.MULTILINE | re.DOTALL)
+        text = re.sub(r"^.*(?:mAudioRecord|MediaRecorder).+\n", "", text, flags=re.MULTILINE)
+        text = text.replace("            minBufferSize = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat);",
+                            "            return null;")
+        text = text.replace("import android.media.AudioRecord;\n", "")
+        audio.write_text(text, encoding="utf-8")
 
 
 def after_apk_build(toolchain):
