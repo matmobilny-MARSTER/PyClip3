@@ -2,6 +2,8 @@
 import re
 from collections import deque
 from dataclasses import dataclass
+from datetime import datetime, timezone
+from time import monotonic
 from tools.clio_fault_catalog import describe_fault
 
 from threading import RLock
@@ -241,7 +243,7 @@ def decode(command, response, protocol=None):
 
 
 class LiveConsole:
-    def __init__(self):
+    def __init__(self, trace_path=None):
         self.history = deque(maxlen=100)
         self.favorites = set()
         self.transport = None
@@ -254,6 +256,12 @@ class LiveConsole:
         self.adapter_transport = ""
         self.evidence = {}
         self.profile = ELM_PROFILE
+        self.trace_path = trace_path
+        self.trace_started = False
+        self.trace_error = False
+        self.latencies = deque(maxlen=32)
+        self.link_errors = 0
+        self.connection_id = 0
 
     def attach(self, transport, device_label="", transport_kind=""):
         with self.lock:
@@ -264,6 +272,9 @@ class LiveConsole:
             self.st_identity = None
             self.evidence.clear()
             self.profile = ELM_PROFILE
+            self.latencies.clear()
+            self.link_errors = 0
+            self.connection_id += 1
             try:
                 self.initialize_obd()
                 identity = self.execute("ATI")[3]
@@ -322,7 +333,31 @@ class LiveConsole:
             capabilities = ", ".join(sorted(self.evidence)) or "podstawowe AT"
             firmware = self.st_identity or self.adapter_identity
             protocol = self.protocol_label()
-            return f"{family} • profil {self.profile.name}\n{firmware} • {capabilities} • {protocol}"
+            return (f"{family} • profil {self.profile.name}\n{firmware} • {capabilities} • {protocol}"
+                    f"\n{self.link_quality()}")
+
+    def link_quality(self):
+        samples = sorted(self.latencies)
+        if not samples:
+            return "Brak udanych wymian z adapterem"
+        median = samples[len(samples) // 2]
+        return (f"Czas odpowiedzi adaptera {median:.0f} ms • "
+                f"{len(samples)} ostatnich wymian • błędy transportu {self.link_errors}")
+
+    def trace(self, command, reply, elapsed, address, error=False):
+        if self.trace_path is None:
+            return
+        try:
+            self.trace_path.parent.mkdir(parents=True, exist_ok=True)
+            mode = "a" if self.trace_started else "w"
+            with self.trace_path.open(mode, encoding="utf-8") as stream:
+                date = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+                context = f" • KWP {address}" if address else ""
+                marker = "! " if error else ""
+                stream.write(f"{date} • {elapsed:.0f} ms{context}\n> {command}\n{marker}{reply}\n\n")
+            self.trace_started = True
+        except OSError:
+            self.trace_error = True
 
     def protocol_label(self):
         code = (self.protocol or "").removeprefix("A")
@@ -344,12 +379,21 @@ class LiveConsole:
         else:
             self.favorites.add(command)
 
-    def _query(self, command):
+    def _query(self, command, address=None):
         if self.transport is None:
             raise ValueError("Brak połączenia z adapterem")
-        response = self.transport.query(command)
-        if not isinstance(response, str) or len(response) > 8192:
-            raise ValueError("Nieprawidłowa odpowiedź adaptera")
+        start = monotonic()
+        try:
+            response = self.transport.query(command)
+            if not isinstance(response, str) or len(response) > 8192:
+                raise ValueError("Nieprawidłowa odpowiedź adaptera")
+        except Exception as exc:
+            self.link_errors += 1
+            self.trace(command, str(exc), (monotonic() - start) * 1000, address, error=True)
+            raise
+        elapsed = (monotonic() - start) * 1000
+        self.latencies.append(elapsed)
+        self.trace(command, response, elapsed, address)
         return response
 
     def execute(self, command):
@@ -388,11 +432,44 @@ class LiveConsole:
                 return "Brak potwierdzenia komunikacji z ECU: " + probe[3]
             stored = self.execute("03")
             pending = self.execute("07")
+            snapshot = ""
+            if stored[3].startswith("Kody DTC (") and (self.protocol or "").removeprefix("A") in ("3", "4", "5"):
+                snapshot = "\nDane z chwili wystąpienia usterki:\n" + self.freeze_frame()
             return ("Silnik • standard OBD2\n"
                     + "Protokół: " + self.protocol_label() + "\n"
                     + "Zapisane: " + self.fault_details(stored[3]) + "\n"
                     + "Oczekujące: " + self.fault_details(pending[3]) + "\n"
-                    + "Obecne: status Renault wymaga zweryfikowanej definicji ECU")
+                    + "Obecne: status Renault wymaga zweryfikowanej definicji ECU" + snapshot)
+
+    def freeze_frame(self):
+        def read(pid):
+            command = "02" + pid + "00"
+            response = self._query(command)
+            lines = response_lines(command, response)
+            frame = payload_bytes(lines[0]) if len(lines) == 1 else None
+            prefix = bytes.fromhex("42" + pid + "00")
+            return frame[len(prefix):] if frame and frame.startswith(prefix) else None
+
+        supported = read("00")
+        if supported is None or len(supported) != 4:
+            return "Sterownik nie udostępnił listy zapisanych parametrów"
+        pids = mask_pids(supported)
+        if "02" not in pids:
+            return "Sterownik nie zwrócił kodu usterki dla ramki 00"
+        cause = read("02")
+        if cause is None or len(cause) != 2 or not any(cause):
+            return "Brak potwierdzonej migawki dla ramki 00"
+        details = [decode_dtc("03", b"\x43" + cause, self.protocol)]
+        for pid in ("04", "05", "0C", "0D"):
+            if pid not in pids:
+                continue
+            command = "01" + pid
+            payload = read(pid)
+            value = numeric_value(command, payload) if payload is not None else None
+            if value is not None:
+                _, label, unit = COMMANDS[command]
+                details.append(f"{label}: {value:g} {unit}")
+        return "\n".join(details)
 
     @staticmethod
     def fault_details(decoded):

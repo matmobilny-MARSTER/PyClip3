@@ -384,14 +384,17 @@ class DefinitionIndex:
                 return []
             return [row[0] for row in rows]
 
-    def read_plans(self, profile):
+    def read_plans(self, profile, query=""):
         with closing(self.connect()) as db:
-            rows = db.execute("SELECT command, min(name) FROM (SELECT DISTINCT command, name, reply, "
+            rows = db.execute("SELECT command, min(name), min(fields) FROM (SELECT DISTINCT command, name, reply, "
                               "minimum, fields FROM requests WHERE profile = ? AND reply <> '' "
                               "AND fields <> '[]') GROUP BY command HAVING count(*) = 1 ORDER BY command",
                               (profile,)).fetchall()
-        return [(command, name) for command, name in rows
-                if re.fullmatch(r"21[0-9A-F]{2}|22[0-9A-F]{4}", command)]
+        needle = query.strip().casefold()
+        return [(command, name) for command, name, fields in rows
+                if re.fullmatch(r"21[0-9A-F]{2}|22[0-9A-F]{4}", command)
+                and (needle in (command + " " + name).casefold()
+                     or any(needle in field[0].casefold() for field in json.loads(fields)))]
 
     def fault_labels(self, profile, code):
         with closing(self.connect()) as db:
@@ -409,7 +412,7 @@ class DefinitionIndex:
                               f"ORDER BY name COLLATE NOCASE LIMIT ?",
                               (query.strip().casefold(), max(0, min(100, limit)))).fetchall()
 
-    def decode(self, profile, command, response):
+    def decode(self, profile, command, response, *, include_options=False):
         if len(command) > 40 or len(response) > 8192:
             raise ValueError("Ramka przekracza limit")
         command = hexadecimal(command)
@@ -450,6 +453,8 @@ class DefinitionIndex:
                 result = extract_value(payload, description, byte, offset, endian, len(prefix))
             except (ValueError, UnicodeError):
                 continue
+            if include_options and "options" in description:
+                result["options"] = description["options"]
             decoded.append({"name": name, **result})
         if not decoded:
             raise ValueError("Brak pól możliwych do odczytania z tej ramki")

@@ -115,6 +115,40 @@ class DiagnosticFlowTests(unittest.TestCase):
             self.assertTrue(save_report(directory, report).is_file())
             self.assertEqual(list(recent_reports(directory))[0]["protocol"], "5")
 
+    def test_complete_log_retains_addressed_frames_and_link_failures(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "trace.txt"
+            console = LiveConsole(path)
+            console.attach(self.transport)
+            for attempt in range(120):
+                self.replies["ATRV"] = f"{attempt / 10:.1f}V"
+                console.execute("ATRV")
+            self.replies["2180"] = OSError("timeout")
+            with self.assertRaises(OSError):
+                console._query("2180", "7A")
+            content = path.read_text(encoding="utf-8")
+            self.assertEqual(content.count("> ATRV\n"), 120)
+            self.assertIn("KWP 7A\n> 2180\n! timeout", content)
+            self.assertEqual(console.link_errors, 1)
+
+    def test_renault_numeric_samples_keep_definition_units_in_csv(self):
+        signal = "Temperatura sterownika"
+        measured = LiveMeasurements({signal: ("2187", signal, "°C")})
+        measured.add(signal, 37, measured.started)
+        report = diagnostic_report("Pomiary Renault", "", "5", measured)
+        self.assertIn(f"0.0,2187,{signal},37,°C", export_report(report, "csv"))
+        self.assertIn("37 °C", export_report(report, "txt"))
+
+    def test_freeze_frame_reads_only_supported_pids_of_the_selected_frame(self):
+        self.replies.update({"03": "43 01 33", "020000": "42 00 00 40 10 00 00",
+                             "020200": "42 02 00 01 33", "020C00": "42 0C 00 0B A8"})
+        self.console.attach(self.transport)
+        report = self.console.scan_faults()
+        self.assertIn("P0133", report)
+        self.assertIn("746 rpm", report)
+        self.replies["020200"] = "42 02 01 01 33"
+        self.assertIn("Brak potwierdzonej migawki", self.console.scan_faults())
+
     def test_definition_survives_restart(self):
         with TemporaryDirectory() as directory:
             raw = b'<ECU><Requests><Request Name="Water temperature"/></Requests></ECU>'

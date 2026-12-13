@@ -13,10 +13,11 @@ from tools.elm_console import COMMANDS
 
 
 class LiveMeasurements:
-    def __init__(self):
+    def __init__(self, parameters=None):
         self.started = monotonic()
         self.samples = deque(maxlen=4000)
         self.statistics = {}
+        self.parameters = parameters or {}
 
     def add(self, command, value, now=None):
         elapsed = (monotonic() if now is None else now) - self.started
@@ -42,6 +43,7 @@ class LiveMeasurements:
     def report(self):
         return {
             "samples": list(self.samples),
+            "parameters": self.parameters,
             "statistics": {
                 command: {"minimum": lo, "maximum": hi, "mean": total / count, "count": count}
                 for command, (lo, hi, total, count) in self.statistics.items()
@@ -57,6 +59,7 @@ def diagnostic_report(title, summary, protocol=None, measurements=None):
 
 
 def export_report(report, format):
+    labels = COMMANDS | report.get("parameters", {})
     if format == "json":
         return json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False)
     if format == "csv":
@@ -64,8 +67,8 @@ def export_report(report, format):
         writer = csv.writer(out)
         writer.writerow(("czas_s", "polecenie", "parametr", "wartość", "jednostka"))
         for elapsed, command, value in report["samples"]:
-            _, label, unit = COMMANDS[command]
-            writer.writerow((elapsed, command, label, value, unit))
+            code, label, unit = labels[command]
+            writer.writerow((elapsed, code, label, value, unit))
         if not report["samples"]:
             writer.writerow(("data", "protokół", "wynik"))
             writer.writerow((report["created_utc"], report["protocol"] or "", report["summary"]))
@@ -78,10 +81,10 @@ def export_report(report, format):
         raise ValueError("Nieznany format eksportu")
     lines = [report["title"], report["created_utc"], report["summary"]]
     for command, stats in report["statistics"].items():
-        _, label, unit = COMMANDS[command]
+        _, label, unit = labels[command]
         lines.append(f"{label} • min {stats['minimum']:g} • maks {stats['maximum']:g}"
                      f" • średnia {stats['mean']:g} {unit} ({stats['count']} próbek)")
-    lines.extend(f"{elapsed:g} s\t{command}\t{value:g} {COMMANDS[command][2]}"
+    lines.extend(f"{elapsed:g} s\t{command}\t{value:g} {labels[command][2]}"
                  for elapsed, command, value in report["samples"])
     if report.get("renault_frames"):
         lines.append("Surowe odpowiedzi Renault")

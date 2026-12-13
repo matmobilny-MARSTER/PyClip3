@@ -8,7 +8,10 @@ def omit(source, start, end):
     if start not in source:
         return source
     before, remainder = source.split(start, 1)
-    return before + end + remainder.split(end, 1)[1]
+    _, boundary, after = remainder.partition(end)
+    if not boundary:
+        raise ValueError(f"Android runtime block closing marker missing: {end}")
+    return before + end + after
 
 
 def patch_generated_runtime(dist):
@@ -69,6 +72,7 @@ def patch_generated_runtime(dist):
         startIntent = intent;""", 1) if "if (intent == null)" not in text else text
         text = omit(text, "        boolean serviceStartAsForeground =", "        pythonServiceArgument =")
         text = omit(text, "        if (serviceStartAsForeground)", "        return startType();")
+        text = text.replace("        return startType();", "        return START_NOT_STICKY;")
         text = omit(text, "    protected void doStartForeground(", "    @Override\n    public void onDestroy()")
         text = re.sub(r"^import android\.(?:app\.(?:Notification\w*|PendingIntent)|graphics\.Color|os\.Build);\n",
                       "", text, flags=re.MULTILINE)
@@ -115,6 +119,8 @@ def patch_generated_runtime(dist):
                       flags=re.MULTILINE | re.DOTALL)
         text = re.sub(r"^import android\.(?:net\.[\w.]+|content\.(?:BroadcastReceiver|Intent|IntentFilter));\n",
                       "", text, flags=re.MULTILINE)
+        if "getScanResults(" in text or "getActiveNetworkInfo(" in text:
+            raise ValueError("Unexpected additional network calls in generated Hardware.java")
         hardware.write_text(text, encoding="utf-8")
 
     audio = sdl / "SDLAudioManager.java"
@@ -134,6 +140,8 @@ def patch_generated_runtime(dist):
         text = text.replace("            minBufferSize = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat);",
                             "            return null;")
         text = text.replace("import android.media.AudioRecord;\n", "")
+        if "AudioRecord" in text:
+            raise ValueError("Unexpected microphone capture path in generated SDLAudioManager.java")
         audio.write_text(text, encoding="utf-8")
 
 

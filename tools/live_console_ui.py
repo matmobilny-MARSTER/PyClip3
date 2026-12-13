@@ -7,6 +7,7 @@ import sqlite3
 import json
 import base64
 import traceback
+from math import isfinite
 from kivy.logger import Logger
 
 from kivy.clock import Clock
@@ -42,7 +43,7 @@ class ConsoleView:
 
     def __init__(self, directory):
         self.directory = Path(directory)
-        self.console = LiveConsole()
+        self.console = LiveConsole(self.directory / "live-communication.txt")
         self.bridge = None
         self.library = None
         self.index = DefinitionIndex(self.directory / "definitions" / "x65.sqlite")
@@ -65,6 +66,8 @@ class ConsoleView:
         self.live_cursor = 0
         self.live_period = 0.7
         self.live_next = 0
+        self.live_target = None
+        self.live_labels = {}
         self.pending_action = None
         self.offline_report = None
         self.offline_synthetic = False
@@ -104,10 +107,17 @@ class ConsoleView:
         except OSError as exc:
             Logger.warning("ELM327 preferences: " + str(exc))
 
-    def open(self, mode="console"):
+    def open(self, mode="console", live_target=None):
         if self.busy:
             return
         self.mode = mode
+        if mode == "live" and self.live_target != live_target:
+            self.live_target = live_target
+            self.measurements = None
+            self.available_live = ()
+            self.live_labels = {}
+            self.live_pinned.clear()
+            self.live_last.clear()
         self.visible = True
         self.pending_action = mode
         connected = self.console.transport is not None
@@ -180,7 +190,7 @@ class ConsoleView:
             panel.add_widget(self.live_select)
             self.pin_button = self.row(panel, (("Dodaj parametr do wykresu", self.pin_live),))[0]
             self.measurement_card = card_list()
-            self.measurement_card.add_widget(card("Parametr OBD2", "Oczekuje na próbkę"))
+            self.measurement_card.add_widget(card("Parametry na żywo", "Oczekuje na próbkę"))
             panel.add_widget(self.measurement_card)
             panel.add_widget(self.graph)
             self.row(panel, (("Pauza / wznów", self.toggle_live), ("Nowa sesja", self.new_measurements)))
@@ -188,6 +198,7 @@ class ConsoleView:
         if mode == "console":
             self.read_button = self.row(panel, (("Odczytaj", self.execute), ("Ulubione", self.favorite),
                                                  ("Kopiuj log", self.copy_log)))[0]
+            self.row(panel, (("Eksportuj log komunikacji", self.export_log),))
             self.refresh()
         elif mode == "definitions":
             self.open_catalogue(panel)
@@ -537,6 +548,12 @@ class ConsoleView:
         self.module_cards.add_widget(card("Bieżący odczyt UCH", current.get("status", "Oczekuje na połączenie")))
         for feature in uch_feature_rows(current.get("values", ()), current.get("uch_error")):
             self.module_cards.add_widget(card(feature["name"], feature["state"]))
+        for value in current.get("values", ()):
+            options = value.get("options")
+            choices = "\n".join(f"{key} • {label}" for key, label in options.items()) if options else ""
+            self.module_cards.add_widget(card(value["name"],
+                f"{value['value'] if value['value'] is not None else 'Wartość nieopisana'} {value['unit'] or ''}"
+                + ("\nDostępne wartości:\n" + choices if choices else "")))
 
     def open_module_reads(self, row):
         panel = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
@@ -557,9 +574,18 @@ class ConsoleView:
                 self.last_report["renault_ecu"] = rows
                 self.last_report["renault_frames"] = self.renault.frames.copy()
                 self.set_status("Odczyt parametru zakończony")
-            self.work(lambda: self.renault.scan("parameter", target=row["module"], command=command),
+            self.work(lambda: self.renault.scan("parameter", target=row["module"], command=command,
+                                                expected_profile=row["profile"]),
                       done, self.connection_lost)
-        self.row(panel, (("Odczytaj", run), ("Zamknij", popup.dismiss)))
+        def watch(*_):
+            if self.busy or self.console.transport is None:
+                return
+            target = (row["module"], row["profile"], choices[select.text])
+            popup.dismiss()
+            self.popup.dismiss()
+            self.open("live", live_target=target)
+
+        self.row(panel, (("Odczytaj", run), ("Rejestruj", watch), ("Zamknij", popup.dismiss)))
         popup.open()
 
     def open_catalogue(self, panel):
@@ -741,25 +767,50 @@ class ConsoleView:
         if self.live_event is not None:
             return
 
+        target = self.live_target
         def discover():
-            commands = self.console.available_parameters()
-            return ("ATRV", *(cmd for cmd in commands if cmd in PARAMETERS))
+            if target:
+                values = self.renault_live_values(target)
+                command = target[2]
+                return {name: (command, name, unit) for name, (_, unit) in values.items()}
+            commands = ("ATRV", *(cmd for cmd in self.console.available_parameters() if cmd in PARAMETERS))
+            return {cmd: COMMANDS[cmd] for cmd in commands}
 
-        def ready(commands):
+        def ready(labels):
+            if not labels:
+                self.set_status("Brak wartości liczbowych w potwierdzonej definicji Renault")
+                return
+            self.live_labels = labels
+            commands = tuple(labels)
             self.available_live = commands
             self.live_pinned[:] = [cmd for cmd in self.live_pinned if cmd in commands]
-            self.live_select.values = tuple(COMMANDS[cmd][1] for cmd in commands)
+            self.live_select.values = tuple(labels[cmd][1] for cmd in commands)
             if self.live_select.text not in self.live_select.values:
-                default = "010C" if "010C" in commands else "ATRV"
-                self.live_select.text = COMMANDS[default][1]
+                default = "010C" if "010C" in commands else commands[0]
+                self.live_select.text = labels[default][1]
             if self.measurements is None:
-                self.measurements = LiveMeasurements()
+                self.measurements = LiveMeasurements(labels if target else None)
             self.live_cursor = 0
             self.live_period = self.console.profile.minimum_poll_seconds
             self.live_next = monotonic()
             self.live_event = Clock.schedule_interval(self.poll_live, 0.1)
-            self.set_status("Pomiary z adaptera • " + self.console.profile.name)
+            source = MODULE_LABELS[target[0]] if target else self.console.profile.name
+            self.set_status("Pomiary z adaptera • " + source)
         self.work(discover, ready, self.connection_lost)
+
+    def renault_live_values(self, target):
+        module, profile, command = target
+        row, = self.renault.scan("parameter", target=module, command=command, expected_profile=profile)
+        values = {}
+        seen = set()
+        for field in row["values"]:
+            name, value = field["name"], field["value"]
+            if name in seen:
+                values.pop(name, None)
+            elif type(value) in (int, float) and isfinite(value):
+                values[name] = (value, field["unit"] or "")
+            seen.add(name)
+        return values
 
     def poll_live(self, *_):
         now = monotonic()
@@ -771,23 +822,33 @@ class ConsoleView:
         command = commands[self.live_cursor % len(commands)]
         self.live_cursor += 1
 
-        def done(value):
+        target = self.live_target
+        def sample():
+            if target:
+                results = self.renault_live_values(target)
+                return {name: results[name][0] for name in commands if name in results
+                        and results[name][1] == self.live_labels[name][2]}
+            return {command: self.console.sample(command)}
+
+        def done(values):
             if self.live_event is None:
                 return
             finished = monotonic()
             self.live_period = self.measurements.poll_delay(
                 self.console.profile.minimum_poll_seconds, self.live_period, finished - now,
                 value is not None)
-            self.live_next = finished + self.live_period
-            self.live_last[command] = value
-            if value is not None:
-                self.measurements.add(command, value, finished)
+            self.live_next = finished + max(self.live_period, 4.0 if target else 0)
+            for name in commands if target else (command,):
+                value = values.get(name)
+                self.live_last[name] = value
+                if value is not None:
+                    self.measurements.add(name, value, finished)
             self.show_measurements()
-        self.work(lambda: self.console.sample(command), done, self.connection_lost, quiet=True)
+        self.work(sample, done, self.connection_lost, quiet=True)
 
     def selected_parameter(self):
         return next((cmd for cmd in self.available_live
-                     if COMMANDS[cmd][1] == self.live_select.text), None)
+                     if self.live_labels[cmd][1] == self.live_select.text), None)
 
     def live_commands(self):
         return tuple(dict.fromkeys(cmd for cmd in
@@ -818,7 +879,7 @@ class ConsoleView:
         lines = []
         self.measurement_card.clear_widgets()
         for command in self.live_commands():
-            _, label, unit = COMMANDS[command]
+            _, label, unit = self.live_labels[command]
             stats = self.measurements.statistics.get(command)
             value = self.live_last.get(command)
             display = f"{value:g} {unit}" if value is not None else "brak bieżącej wartości"
@@ -881,11 +942,11 @@ class ConsoleView:
 
     def new_measurements(self, *_):
         if not self.busy:
-            self.measurements = LiveMeasurements()
+            self.measurements = LiveMeasurements(self.live_labels if self.live_target else None)
             self.live_last.clear()
             self.output.text = "Nowa sesja pomiarowa"
             self.measurement_card.clear_widgets()
-            self.measurement_card.add_widget(card("Parametr OBD2", "Oczekuje na próbkę"))
+            self.measurement_card.add_widget(card("Parametry na żywo", "Oczekuje na próbkę"))
             self.draw_graph()
 
     def current_report(self):
@@ -953,7 +1014,8 @@ class ConsoleView:
                         "> " + frame["request"] + "\n" + frame["response"].strip()
                         for frame in self.renault.frames)
                     self.set_status(command + " • bieżąca sesja Renault")
-                self.work(lambda: self.renault.scan("parameter", target=target["module"], command=command),
+                self.work(lambda: self.renault.scan("parameter", target=target["module"], command=command,
+                                                    expected_profile=target["profile"]),
                           decoded, self.connection_lost)
                 return
             if command not in COMMANDS:
@@ -976,12 +1038,15 @@ class ConsoleView:
         self.choices.clear_widgets()
         target = self.selected_renault_module()
         if target:
-            query = self.entry.text.casefold().strip()
-            for code, name in target["plans"].items():
-                if query in (code + " " + name).casefold():
-                    button = Button(text=code + "  " + name, size_hint_y=None, height=dp(40))
-                    button.bind(on_release=lambda _button, c=code: setattr(self.entry, "text", c))
-                    self.choices.add_widget(button)
+            try:
+                plans = self.index.read_plans(target["profile"], self.entry.text)
+            except sqlite3.Error:
+                self.set_status("Nie można odczytać indeksu X65")
+                return
+            for code, name in (plan for plan in plans if plan[0] in target["plans"]):
+                button = Button(text=code + "  " + name, size_hint_y=None, height=dp(40))
+                button.bind(on_release=lambda _button, c=code: setattr(self.entry, "text", c))
+                self.choices.add_widget(button)
             return
         for code, label, _unit in self.console.suggestions(self.entry.text):
             mark = "* " if code in self.console.favorites else ""
@@ -1024,11 +1089,22 @@ class ConsoleView:
             Clipboard.copy((self.last_error + '\n' if self.last_error else '') + text)
             self.set_status("Skopiowano log")
 
-    def clear(self, *_):
-        if not self.busy:
-            self.console.history.clear()
-            self.last_error = ""
-            self.output.text = "Brak odpowiedzi adaptera"
+    def export_log(self, *_):
+        if self.busy:
+            return
+        if not self.console.trace_started:
+            self.set_status("Brak zapisanej komunikacji w tej sesji")
+            return
+        if not self.prepare_bridge():
+            return
+
+        def write(uri):
+            def done(_):
+                notice = " • zapis sesji zawiera luki" if self.console.trace_error else ""
+                self.set_status("Log komunikacji wyeksportowany" + notice)
+            self.work(lambda: self.bridge.exportCommunicationLog(uri, str(self.console.trace_path)), done)
+
+        self.choose_document(write, "MAT-OBD2-komunikacja.txt", "text/plain")
 
     def pick_definition(self, *_):
         def read(uri):

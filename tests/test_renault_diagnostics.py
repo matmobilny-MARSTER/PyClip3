@@ -90,6 +90,19 @@ class RenaultTests(unittest.TestCase):
         self.assertEqual(uch_feature_rows(self.run_uch({"21D0": "61 D0 00 00"})["values"])[0]["state"],
                          "Nieaktywna")
         self.assertEqual(uch_feature_rows(data["values"])[1]["state"], "Niezweryfikowana")
+        self.assertEqual(data["values"][0]["options"], {"0": "non", "1": "oui"})
+        self.assertEqual(self.index.read_plans(data["profile"], "condamnation"),
+                         [("21D0", "Read configuration")])
+
+    def test_selected_read_is_blocked_when_fresh_profile_does_not_match(self):
+        adapter = ScriptedAdapter()
+        console = LiveConsole()
+        console.attach(adapter)
+        engine = RenaultDiagnostics(console, self.index)
+        row, = engine.scan("parameter", target="uch", command="21D0",
+                           expected_profile="previous-definition-hash")
+        self.assertIn("zmieniła się identyfikacja", row["status"])
+        self.assertNotIn("21D0", adapter.commands)
 
     def test_unknown_identity_never_sends_config_reads(self):
         row = self.run_uch({"2180": IDENTIFICATION.replace("00 04 00 07", "00 04 00 08"),
@@ -117,6 +130,33 @@ class RenaultTests(unittest.TestCase):
             with self.subTest(response=response):
                 row = self.run_uch({"21D0": response})
                 self.assertEqual(uch_feature_rows(row["values"], row["uch_error"])[0]["state"], state)
+
+    def test_vlinker_restores_full_timeout_and_retries_only_the_read(self):
+        adapter = ScriptedAdapter({"STI": "vLinker MC v2.2.92", "STDI": "vLinker MC r1.0"})
+        console = LiveConsole()
+        console.attach(adapter, transport_kind="Bluetooth")
+        engine = RenaultDiagnostics(console, self.index)
+        for _ in range(3):
+            engine.scan("uch")
+        self.assertNotIn("ATSTC8", adapter.commands)
+        original_query = adapter.query
+        missed = False
+
+        def delayed(command):
+            nonlocal missed
+            if command == "21D0" and not missed:
+                missed = True
+                adapter.commands.append(command)
+                return "NO DATA"
+            return original_query(command)
+
+        adapter.query = delayed
+        start = len(adapter.commands)
+        row, = engine.scan("uch")
+        commands = adapter.commands[start:]
+        first_read = commands.index("21D0")
+        self.assertEqual(commands[first_read - 1:first_read + 3], ["ATSTC8", "21D0", "ATSTFA", "21D0"])
+        self.assertEqual(uch_feature_rows(row["values"])[0]["state"], "Aktywna")
 
     def test_negative_pending_and_unexpected_frames(self):
         self.assertEqual(positive_response("2180", "7F 21 78\r61 80 03", b"\x61\x80"),

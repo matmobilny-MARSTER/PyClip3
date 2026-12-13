@@ -107,7 +107,7 @@ jobs:
           MAT_STORE_PASSWORD: ${{ secrets.MAT_OBD2_KEYSTORE_PASSWORD }}
           MAT_KEY_ALIAS: ${{ secrets.MAT_OBD2_KEY_ALIAS }}
           MAT_KEY_PASSWORD: ${{ secrets.MAT_OBD2_KEY_PASSWORD }}
-          MAT_CERT_SHA256: ${{ vars.MAT_OBD2_CERT_SHA256 }}
+          MAT_CERT_SHA256: 04894384a23005b16df486a7e5cc01b350250c379e703ffb068fa02953d9ecb4
         run: |
           set -euo pipefail
           shopt -s nullglob
