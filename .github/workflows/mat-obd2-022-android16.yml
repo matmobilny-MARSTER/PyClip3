@@ -11,8 +11,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      APK_RUN_ID: "49102386876"
-      APK_COMMIT: 19ad14c097de983e24a038cbc1ab8bd4873cb92c
+      APK_RUN_ID: "49103011054"
+      APK_COMMIT: 6f5105fc90b6e588835420551012bc7c55aa05e8
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
