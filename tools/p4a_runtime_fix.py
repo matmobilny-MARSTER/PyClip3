@@ -39,6 +39,8 @@ def patch_generated_runtime(dist):
     text = text.replace("import android.os.PowerManager;\n", "")
     text = text.replace("    private PowerManager.WakeLock mWakeLock = null;\n", "")
     text = omit(text, "                PowerManager pm =", '                if (mActivity.mMetaData.getInt("surface.transparent")')
+    text = text.replace('if (mActivity.mMetaData.getInt("surface.transparent") != 0) {',
+                        'if (mActivity.mMetaData != null && mActivity.mMetaData.getInt("surface.transparent") != 0) {')
     text = re.sub(r'^        if \((?:this\.)?mWakeLock[^\n]*\n[^}]+}\n', "", text, flags=re.MULTILINE)
     text = omit(text, "    public static void start_service(", "    /** Loading screen view")
     # Use SDL's keyboard event path for Android 13+ back gestures.
