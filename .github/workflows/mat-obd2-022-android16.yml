@@ -11,13 +11,18 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
-      APK_RUN_ID: "49103011054"
-      APK_COMMIT: 6f5105fc90b6e588835420551012bc7c55aa05e8
+      APK_RUN_ID: "49104670577"
+      APK_COMMIT: 3628c83e5c5be979cb55ae5bbb885c903da7994c
       GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
-      - name: Fetch and verify the release candidate
+      - name: Enable the Android virtual machine
         run: |
+          test -c /dev/kvm
+          sudo chmod a+rw /dev/kvm
+      - name: Prepare the installation test
+        run: |
+          cat > "$RUNNER_TEMP/mat-install.sh" <<'SH'
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/mat-apk"
           for attempt in $(seq 1 70); do
@@ -33,15 +38,6 @@ jobs:
           gh run download "$APK_RUN_ID" --name "MAT-OBD2-live-arm64-$APK_RUN_ID" --dir "$RUNNER_TEMP/mat-apk"
           cd "$RUNNER_TEMP/mat-apk"
           sha256sum -c SHA256SUMS.txt
-      - name: Enable the Android virtual machine
-        run: |
-          test -c /dev/kvm
-          sudo chmod a+rw /dev/kvm
-      - name: Prepare the installation test
-        run: |
-          cat > "$RUNNER_TEMP/mat-install.sh" <<'SH'
-          set -euo pipefail
-          cd "$RUNNER_TEMP/mat-apk"
           apk=$(find . -maxdepth 1 -name '*.apk' -print -quit)
           test -n "$apk"
           sdkmanager --install 'build-tools;36.0.0'
@@ -62,7 +58,7 @@ jobs:
           adb install --no-incremental "$apk"
           package=org.matdiagnostic.matobd2
           adb shell am start -W -n "$package/org.kivy.android.PythonActivity"
-          sleep 12
+          sleep 20
           adb logcat -d > "$RUNNER_TEMP/mat-full-startup.log"
           pid=$(adb shell pidof "$package" | tr -d '\r' || true)
           if [ -z "$pid" ]; then
@@ -74,6 +70,10 @@ jobs:
           adb shell dumpsys package "$package" | grep -F 'versionCode=1028203'
           adb shell dumpsys activity activities | grep -i resumed | grep -F "$package"
           adb logcat -d --pid="$pid" > "$RUNNER_TEMP/mat-startup.log"
+          if ! grep -F "Start application main loop" "$RUNNER_TEMP/mat-startup.log"; then
+            tail -100 "$RUNNER_TEMP/mat-startup.log"
+            exit 1
+          fi
           if grep -Eq 'FATAL EXCEPTION|Traceback \(most recent call last\)' "$RUNNER_TEMP/mat-startup.log"; then
             tail -100 "$RUNNER_TEMP/mat-startup.log"
             exit 1
