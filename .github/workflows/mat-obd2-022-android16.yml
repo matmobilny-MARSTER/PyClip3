@@ -58,12 +58,18 @@ jobs:
           test "$(adb shell getprop ro.build.version.sdk | tr -d '\r')" = 36
           adb shell getprop ro.product.cpu.abilist | grep -F arm64-v8a
           adb shell getconf PAGESIZE
-          adb install "$apk"
+          adb logcat -c
+          adb install --no-incremental "$apk"
           package=org.matdiagnostic.matobd2
           adb shell am start -W -n "$package/org.kivy.android.PythonActivity"
           sleep 12
-          pid=$(adb shell pidof "$package" | tr -d '\r')
-          test -n "$pid"
+          adb logcat -d > "$RUNNER_TEMP/mat-full-startup.log"
+          pid=$(adb shell pidof "$package" | tr -d '\r' || true)
+          if [ -z "$pid" ]; then
+            grep -iE "python|AndroidRuntime|Fatal signal|matobd2|dlopen" "$RUNNER_TEMP/mat-full-startup.log" | tail -160
+            exit 1
+          fi
+          echo "Running process $pid"
           adb shell dumpsys package "$package" | grep -F 'versionName=0.2.2'
           adb shell dumpsys package "$package" | grep -F 'versionCode=1028203'
           adb shell dumpsys activity activities | grep -i resumed | grep -F "$package"
