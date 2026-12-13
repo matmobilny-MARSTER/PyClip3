@@ -144,6 +144,15 @@ class MatObdApp(App):
         ConsoleView.row(panel, (("Zamknij", popup.dismiss),))
         popup.open()
 
+    def on_start(self):
+        Window.bind(on_keyboard=self.handle_back)
+
+    def handle_back(self, _window, key, *_):
+        if key == 27 and self.live.visible:
+            self.live.close()
+            return True
+        return False
+
     def on_pause(self):
         self.live.pause_live()
         return True
@@ -154,6 +163,7 @@ class MatObdApp(App):
             Clock.schedule_once(self.live.run_current, 0)
 
     def on_stop(self):
+        Window.unbind(on_keyboard=self.handle_back)
         self.live.stop()
 
     def open_elm(self, *_):

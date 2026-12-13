@@ -1,6 +1,9 @@
 """Read-only live console; no synthetic responses or transport fallback."""
 import re
 from collections import deque
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from time import monotonic
 from tools.clio_fault_catalog import describe_fault
 
 from threading import RLock
@@ -8,7 +11,10 @@ from tools.obd_parameters import MASKS, PARAMETERS, STATUS, describe_status, num
 
 CATALOG = (
     ("ATI", "Identyfikacja adaptera", ""),
-    ("STI", "Identyfikacja firmware ST (jeśli obsługiwana)", ""),
+    ("STI", "Identyfikacja firmware ST", ""),
+    ("STIX", "Rozszerzona identyfikacja firmware ST", ""),
+    ("STDI", "Identyfikator modelu adaptera ST", ""),
+    ("STMFR", "Producent zgłaszany przez adapter ST", ""),
     ("ATRV", "Napięcie zasilania", "V"),
     ("ATDP", "Opis protokołu", ""),
     ("ATDPN", "Numer protokołu", ""),
@@ -25,6 +31,28 @@ COMMANDS = {item[0]: item for item in CATALOG}
 INITIALIZE = ("ATZ", "ATE0", "ATL0", "ATH0", "ATSP0")
 ADAPTER_ERRORS = {"NO DATA", "UNABLE TO CONNECT", "STOPPED", "BUS ERROR", "?",
                   "CAN ERROR", "BUS INIT: ERROR", "ERROR", "BUFFER FULL"}
+ST_COMMANDS = ("STI", "STIX", "STDI", "STMFR")
+
+
+@dataclass(frozen=True)
+class AdapterProfile:
+    name: str
+    minimum_poll_seconds: float
+
+
+ELM_PROFILE = AdapterProfile("ELM327", 0.7)
+VLINKER_MC = AdapterProfile("vLinker MC Bluetooth Classic", 0.55)
+
+
+def select_profile(identity, transport, evidence):
+    # A name alone does not enable vLinker tuning or any special commands.
+    descriptor = " ".join((identity, evidence.get("STI", ""), evidence.get("STDI", "")))
+    if (transport == "Bluetooth" and re.search(r"(?i)\bvlinker[ _-]*mc\b(?!\s*\+)", descriptor)
+            and "STI" in evidence):
+        return VLINKER_MC
+    return ELM_PROFILE
+
+
 PROTOCOLS = {"3": "ISO 9141-2", "4": "ISO 14230-4 KWP2000 (Slow Init)",
              "5": "ISO 14230-4 KWP2000 (Fast Init)"}
 
@@ -68,12 +96,27 @@ def st_firmware(command, response):
     lines = response_lines(command, response)
     if len(lines) != 1 or lines[0].upper() in ADAPTER_ERRORS or lines[0].upper() == "OK":
         return None
-    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._+()/\-]{0,127}", lines[0]):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._+()/\[\]\-]{0,127}", lines[0]):
         return None
     # Accept an explicit firmware identifier, not arbitrary text or hexadecimal ECU frames.
     if not re.search(r"(?i)\b(?:STN\d+|vlinker|vgate|obdlink|v\d+\.\d+)", lines[0]):
         return None
     return lines[0]
+
+
+
+def st_reply(command, response):
+    if command in ("STI", "STIX"):
+        return st_firmware(command, response)
+    lines = response_lines(command, response)
+    if len(lines) != 1 or lines[0].upper() in ADAPTER_ERRORS | {"OK", "N/A"}:
+        return None
+    line = lines[0]
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 ._+()/&\-]{1,95}", line):
+        return None
+    if not re.search(r"[A-Za-z]{2}", line) or payload_bytes(line) is not None:
+        return None
+    return line
 
 
 def normalize(command):
@@ -135,9 +178,13 @@ def decode(command, response, protocol=None):
     if command not in COMMANDS and not re.fullmatch(r"01[0-9A-F]{2}", command):
         return "Brak zaufanej definicji"
     lines = response_lines(command, response)
-    if command == "STI":
-        firmware = st_firmware(command, response)
-        return firmware if firmware is not None else "Brak potwierdzonej odpowiedzi STI"
+    if command in ST_COMMANDS:
+        reply = st_reply(command, response)
+        if reply is not None:
+            return reply
+        if [line.upper() for line in lines] == ["?"]:
+            return "Polecenie nieobsługiwane"
+        return f"Brak potwierdzonej odpowiedzi {command}"
     if command.startswith("AT"):
         lines = list(dict.fromkeys(lines))
     if command in ("0902", "0904") and len(lines) > 1:
@@ -196,7 +243,7 @@ def decode(command, response, protocol=None):
 
 
 class LiveConsole:
-    def __init__(self):
+    def __init__(self, trace_path=None):
         self.history = deque(maxlen=100)
         self.favorites = set()
         self.transport = None
@@ -206,33 +253,58 @@ class LiveConsole:
         self.adapter_label = ""
         self.adapter_identity = ""
         self.st_identity = None
+        self.adapter_transport = ""
+        self.evidence = {}
+        self.profile = ELM_PROFILE
+        self.trace_path = trace_path
+        self.trace_started = False
+        self.trace_error = False
+        self.latencies = deque(maxlen=32)
+        self.link_errors = 0
+        self.connection_id = 0
 
-    def attach(self, transport, device_label=""):
+    def attach(self, transport, device_label="", transport_kind=""):
         with self.lock:
             self.transport = transport
             self.adapter_label = str(device_label)[:256]
+            self.adapter_transport = transport_kind
             self.adapter_identity = ""
             self.st_identity = None
-            self.protocol = None
-            self.ecu_responds = False
+            self.evidence.clear()
+            self.profile = ELM_PROFILE
+            self.latencies.clear()
+            self.link_errors = 0
+            self.connection_id += 1
             try:
-                for command in INITIALIZE:
-                    response = self._query(command)
-                    lines = response_lines(command, response)
-                    if command == "ATZ":
-                        if not lines or any(line.upper() in ADAPTER_ERRORS for line in lines):
-                            raise ValueError("Adapter nie odpowiedział na reset ELM327")
-                    elif [line.upper() for line in lines] != ["OK"]:
-                        raise ValueError(f"Adapter odrzucił inicjalizację {command}")
+                self.initialize_obd()
                 identity = self.execute("ATI")[3]
                 if not identity or identity.startswith(("Status adaptera:", "Odpowiedź wielowierszowa")):
                     raise ValueError("Brak identyfikacji adaptera ELM327")
                 self.adapter_identity = identity
+                self.execute("STI")
+                if self.st_identity:
+                    self.execute("STDI")
                 self.probe()
                 return identity
             except Exception:
                 self.detach()
                 raise
+
+    def initialize_obd(self):
+        for command in INITIALIZE:
+            response = self._query(command)
+            lines = response_lines(command, response)
+            if command == "ATZ":
+                if not lines or any(line.upper() in ADAPTER_ERRORS for line in lines):
+                    raise ValueError("Adapter nie odpowiedział na reset ELM327")
+            elif [line.upper() for line in lines] != ["OK"]:
+                raise ValueError(f"Adapter odrzucił inicjalizację {command}")
+
+    def restore_obd(self):
+        with self.lock:
+            self.initialize_obd()
+            self.probe()
+
 
     def detach(self):
         with self.lock:
@@ -240,6 +312,9 @@ class LiveConsole:
             self.adapter_label = ""
             self.adapter_identity = ""
             self.st_identity = None
+            self.adapter_transport = ""
+            self.evidence.clear()
+            self.profile = ELM_PROFILE
             self.protocol = None
             self.ecu_responds = False
 
@@ -255,9 +330,34 @@ class LiveConsole:
     def adapter_description(self):
         with self.lock:
             family = adapter_family(self.adapter_identity, self.adapter_label)
-            if self.st_identity:
-                family += " • STI: " + self.st_identity
-            return family
+            capabilities = ", ".join(sorted(self.evidence)) or "podstawowe AT"
+            firmware = self.st_identity or self.adapter_identity
+            protocol = self.protocol_label()
+            return (f"{family} • profil {self.profile.name}\n{firmware} • {capabilities} • {protocol}"
+                    f"\n{self.link_quality()}")
+
+    def link_quality(self):
+        samples = sorted(self.latencies)
+        if not samples:
+            return "Brak udanych wymian z adapterem"
+        median = samples[len(samples) // 2]
+        return (f"Czas odpowiedzi adaptera {median:.0f} ms • "
+                f"{len(samples)} ostatnich wymian • błędy transportu {self.link_errors}")
+
+    def trace(self, command, reply, elapsed, address, error=False):
+        if self.trace_path is None:
+            return
+        try:
+            self.trace_path.parent.mkdir(parents=True, exist_ok=True)
+            mode = "a" if self.trace_started else "w"
+            with self.trace_path.open(mode, encoding="utf-8") as stream:
+                date = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+                context = f" • KWP {address}" if address else ""
+                marker = "! " if error else ""
+                stream.write(f"{date} • {elapsed:.0f} ms{context}\n> {command}\n{marker}{reply}\n\n")
+            self.trace_started = True
+        except OSError:
+            self.trace_error = True
 
     def protocol_label(self):
         code = (self.protocol or "").removeprefix("A")
@@ -279,12 +379,21 @@ class LiveConsole:
         else:
             self.favorites.add(command)
 
-    def _query(self, command):
+    def _query(self, command, address=None):
         if self.transport is None:
             raise ValueError("Brak połączenia z adapterem")
-        response = self.transport.query(command)
-        if not isinstance(response, str) or len(response) > 8192:
-            raise ValueError("Nieprawidłowa odpowiedź adaptera")
+        start = monotonic()
+        try:
+            response = self.transport.query(command)
+            if not isinstance(response, str) or len(response) > 8192:
+                raise ValueError("Nieprawidłowa odpowiedź adaptera")
+        except Exception as exc:
+            self.link_errors += 1
+            self.trace(command, str(exc), (monotonic() - start) * 1000, address, error=True)
+            raise
+        elapsed = (monotonic() - start) * 1000
+        self.latencies.append(elapsed)
+        self.trace(command, response, elapsed, address)
         return response
 
     def execute(self, command):
@@ -298,8 +407,14 @@ class LiveConsole:
             response = self._query(command)
             label = COMMANDS.get(command, (command, "PID " + command[2:]))[1]
             decoded = decode(command, response, self.protocol)
-            if command == "STI":
-                self.st_identity = st_firmware(command, response)
+            if command in ST_COMMANDS:
+                reply = st_reply(command, response)
+                if reply is not None:
+                    self.evidence[command] = reply
+                else:
+                    self.evidence.pop(command, None)
+                self.st_identity = self.evidence.get("STI")
+                self.profile = select_profile(self.adapter_identity, self.adapter_transport, self.evidence)
             if command == "ATDPN":
                 code = decoded.upper()
                 self.protocol = code if re.fullmatch(r"A?[1-9A-C]", code) else None
@@ -317,11 +432,44 @@ class LiveConsole:
                 return "Brak potwierdzenia komunikacji z ECU: " + probe[3]
             stored = self.execute("03")
             pending = self.execute("07")
+            snapshot = ""
+            if stored[3].startswith("Kody DTC (") and (self.protocol or "").removeprefix("A") in ("3", "4", "5"):
+                snapshot = "\nDane z chwili wystąpienia usterki:\n" + self.freeze_frame()
             return ("Silnik • standard OBD2\n"
                     + "Protokół: " + self.protocol_label() + "\n"
                     + "Zapisane: " + self.fault_details(stored[3]) + "\n"
                     + "Oczekujące: " + self.fault_details(pending[3]) + "\n"
-                    + "Obecne: status Renault wymaga zweryfikowanej definicji ECU")
+                    + "Obecne: status Renault wymaga zweryfikowanej definicji ECU" + snapshot)
+
+    def freeze_frame(self):
+        def read(pid):
+            command = "02" + pid + "00"
+            response = self._query(command)
+            lines = response_lines(command, response)
+            frame = payload_bytes(lines[0]) if len(lines) == 1 else None
+            prefix = bytes.fromhex("42" + pid + "00")
+            return frame[len(prefix):] if frame and frame.startswith(prefix) else None
+
+        supported = read("00")
+        if supported is None or len(supported) != 4:
+            return "Sterownik nie udostępnił listy zapisanych parametrów"
+        pids = mask_pids(supported)
+        if "02" not in pids:
+            return "Sterownik nie zwrócił kodu usterki dla ramki 00"
+        cause = read("02")
+        if cause is None or len(cause) != 2 or not any(cause):
+            return "Brak potwierdzonej migawki dla ramki 00"
+        details = [decode_dtc("03", b"\x43" + cause, self.protocol)]
+        for pid in ("04", "05", "0C", "0D"):
+            if pid not in pids:
+                continue
+            command = "01" + pid
+            payload = read(pid)
+            value = numeric_value(command, payload) if payload is not None else None
+            if value is not None:
+                _, label, unit = COMMANDS[command]
+                details.append(f"{label}: {value:g} {unit}")
+        return "\n".join(details)
 
     @staticmethod
     def fault_details(decoded):

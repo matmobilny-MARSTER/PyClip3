@@ -1,11 +1,12 @@
 """Addressed, read-only ISO 14230 diagnostics for Clio II X65."""
 from contextlib import contextmanager
+from time import monotonic
 import re
 import sqlite3
 
 from tools.clio_live_identity import MODULE_LABELS, decode_identity
 from tools.clio_uch_inventory import CATALOG as UCH_FEATURES
-from tools.elm_console import ADAPTER_ERRORS, payload_bytes, response_lines
+from tools.elm_console import ADAPTER_ERRORS, VLINKER_MC, payload_bytes, response_lines
 
 # X65 K-line destinations. The optional module is reported only if it answers.
 MODULES = {
@@ -39,7 +40,25 @@ class RenaultResponseError(ValueError):
         self.nrc = nrc
 
 
-def positive_response(command, response, prefix):
+def kwp_payload(frame, address):
+    """Validate a physically addressed ISO 14230 frame shown by ELM ATH1."""
+    if len(frame) < 5 or frame[0] & 0xC0 != 0x80:
+        raise RenaultResponseError("Brak fizycznego nagłówka KWP")
+    if frame[1:3] != bytes((0xF1, int(address, 16))):
+        raise RenaultResponseError("Odpowiedź KWP pochodzi z innego adresu")
+    length = frame[0] & 0x3F
+    start = 3
+    if not length:
+        length = frame[3]
+        start += 1
+    if not length or len(frame) != start + length + 1:
+        raise RenaultResponseError("Nieprawidłowa długość ramki KWP")
+    if sum(frame[:-1]) & 0xFF != frame[-1]:
+        raise RenaultResponseError("Błędna suma kontrolna KWP")
+    return frame[start:-1]
+
+
+def positive_response(command, response, prefix, address=None):
     lines = response_lines(command, response)
     if not lines or [line.upper() for line in lines] == ["NO DATA"]:
         raise RenaultResponseError("Brak odpowiedzi ECU")
@@ -51,6 +70,8 @@ def positive_response(command, response, prefix):
         frame = payload_bytes(line)
         if not frame:
             raise RenaultResponseError("Niekompletna odpowiedź ECU")
+        if address is not None:
+            frame = kwp_payload(frame, address)
         if frame.startswith(bytes((0x7F, int(command[:2], 16)))) and len(frame) == 3:
             match = frame[2]
             if match == 0x78 and not accepted:
@@ -115,11 +136,21 @@ class RenaultDiagnostics:
         self.console = console
         self.index = index
         self.frames = []
+        self.connection_id = None
+        self.fast_responses = {}
+        self.short_timeout = False
 
     def request(self, command, address, prefix):
-        response = self.console._query(command)
-        self.frames.append({"address": address, "request": command, "response": response})
-        return positive_response(command, response, bytes.fromhex(prefix))
+        expected = bytes.fromhex(prefix)
+        read = command.startswith(("21", "22")) or command == "17FF00"
+        for attempt in range(2 if read else 1):
+            response = self.console._query(command, address)
+            self.frames.append({"address": address, "request": command, "response": response})
+            try:
+                return positive_response(command, response, expected, address)
+            except RenaultResponseError as exc:
+                if exc.nrc != 0x21 or not read or attempt:
+                    raise
 
     def configure(self, command, expected=("OK",)):
         response = self.console._query(command)
@@ -137,17 +168,24 @@ class RenaultDiagnostics:
             if not self.console.transport:
                 raise ValueError("Brak połączenia z adapterem")
             try:
+                if self.console.connection_id != self.connection_id:
+                    self.fast_responses.clear()
+                    self.connection_id = self.console.connection_id
                 yield
-            finally:
-                # Reset headed addressing even on decode errors or partial scans.
-                transport = self.console.transport
-                if transport:
-                    self.console.attach(transport)
+            except Exception:
+                try:
+                    self.console.restore_obd()
+                except Exception:
+                    pass
+                raise
+            else:
+                self.console.restore_obd()
 
     def start_iso(self, address, fast):
+        self.short_timeout = False
         self.configure("ATPC")
         for cmd in ("ATSP5" if fast else "ATSP4", "ATSH81" + address + "F1",
-                    "ATIB10", "ATSTFA", "ATAT0"):
+                    "ATH1", "ATIB10", "ATSTFA", "ATAT0"):
             self.configure(cmd)
         if not fast:
             self.configure("ATIIA" + address)
@@ -160,7 +198,7 @@ class RenaultDiagnostics:
         session = SESSIONS.get(address)
         if session:
             try:
-                self.request(session, address, "50")
+                self.request(session, address, "50" + session[2:])
             except RenaultResponseError as exc:
                 if exc.nrc is not None and exc.nrc not in SESSION_REJECTED:
                     raise
@@ -176,7 +214,31 @@ class RenaultDiagnostics:
             except RenaultResponseError as slow:
                 raise RenaultResponseError(f"Fast Init: {fast} • Slow Init: {slow}", slow.nrc) from slow
 
-    def read_module(self, module, address, mode, selection=None):
+    def read_parameter(self, command, address, reply):
+        if (not self.short_timeout and self.console.profile == VLINKER_MC
+                and self.fast_responses.get(address, 0) >= 3):
+            try:
+                self.configure("ATSTC8")
+                self.short_timeout = True
+            except RenaultResponseError:
+                self.fast_responses.pop(address, None)
+        start = monotonic()
+        try:
+            result = self.request(command, address, reply)
+        except RenaultResponseError as error:
+            self.fast_responses.pop(address, None)
+            if not self.short_timeout or str(error) != "Brak odpowiedzi ECU":
+                raise
+            self.configure("ATSTFA")
+            self.short_timeout = False
+            return self.request(command, address, reply)
+        if monotonic() - start < 0.45:
+            self.fast_responses[address] = min(3, self.fast_responses.get(address, 0) + 1)
+        else:
+            self.fast_responses.pop(address, None)
+        return result
+
+    def read_module(self, module, address, mode, selection=None, expected_profile=None):
         row = {"module": module, "address": address, "status": "", "values": [], "errors": []}
         try:
             payload = self.connect_ecu(address)
@@ -187,6 +249,9 @@ class RenaultDiagnostics:
         row["clip"] = decode_identity(address, payload.hex())
         row["status"] = "Odpowiedź 6180"
         matches = self.index.candidates(row["identity"], address) if self.index.path.exists() else []
+        if expected_profile is not None and matches != [expected_profile]:
+            row["status"] += " • zmieniła się identyfikacja wariantu DDT"
+            return row
         if len(matches) != 1:
             row["status"] += f" • wariant DDT nieustalony ({len(matches)} dopasowań)"
             if mode in ("full", "faults"):
@@ -207,8 +272,8 @@ class RenaultDiagnostics:
         for command in commands:
             reply = ("61" if command.startswith("21") else "62") + command[2:]
             try:
-                data = self.request(command, address, reply)
-                row["values"].extend(self.index.decode(profile, command, data.hex()))
+                data = self.read_parameter(command, address, reply)
+                row["values"].extend(self.index.decode(profile, command, data.hex(), include_options=mode == "uch"))
             except RenaultResponseError as exc:
                 row["errors"].append(f"{command} • {exc}")
                 if mode == "uch":
@@ -242,7 +307,8 @@ class RenaultDiagnostics:
             rows.append({"hex": f"{code:04X}", "status": f"{status:02X}", "labels": labels})
         return rows
 
-    def scan(self, mode="identity", progress=lambda message: None, target=None, command=None):
+    def scan(self, mode="identity", progress=lambda message: None, target=None, command=None,
+             expected_profile=None):
         modules = {"uch": MODULES["uch"]} if mode == "uch" else MODULES
         if target is not None:
             modules = {target: MODULES[target]}
@@ -250,7 +316,7 @@ class RenaultDiagnostics:
         with self.transport_session():
             for i, (module, address) in enumerate(modules.items(), 1):
                 progress(f"{i}/{len(modules)} • {MODULE_LABELS[module]}")
-                rows.append(self.read_module(module, address, mode, command))
+                rows.append(self.read_module(module, address, mode, command, expected_profile))
         return rows
 
 
@@ -270,6 +336,9 @@ def summary(rows):
         for value in row["values"]:
             state = "Stan nieopisany" if value["value"] is None else str(value["value"])
             lines.append(value["name"] + " • " + state + (" " + value["unit"] if value["unit"] else ""))
+            if value.get("options"):
+                lines.append("  Wartości: " + ", ".join(f"{key} = {label}"
+                                                       for key, label in value["options"].items()))
         for fault in row.get("faults", ()):
             label = " / ".join(name for _, name in fault["labels"])
             lines.append(f"DTC {fault['hex']} • status {fault['status']} {label}".rstrip())
