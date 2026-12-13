@@ -119,36 +119,34 @@ jobs:
           signer="$(dirname "$tool")/apksigner"
           mkdir -p dist
           version=$(sed -n 's/^version = //p' buildozer.spec)
-          unsigned="dist/MAT-OBD2-${version}-arm64-unsigned.apk"
+          : "${MAT_KEYSTORE:?Existing MAT OBD2 signing key unavailable; refusing to publish an unsigned APK}" "${MAT_KEY_ALIAS:?Missing signing alias}" "${MAT_STORE_PASSWORD:?Missing keystore password}"
+          expected=$(printf '%s' "$MAT_CERT_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')
+          [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
+          signing_dir=$(mktemp -d)
+          trap 'rm -rf "$signing_dir"' EXIT
+          chmod 700 "$signing_dir"
+          test "${#apks[@]}" -eq 1
+          unsigned="$signing_dir/aligned.apk"
           if "$signer" verify "${apks[0]}" >/dev/null 2>&1; then
             echo "::error::Release input unexpectedly carries a signature."
             exit 1
           fi
           "$tool" -P 16 -f 4 "${apks[0]}" "$unsigned"
-          "$tool" -c -P 16 -v 4 "$unsigned"
-          if [ -z "$MAT_KEYSTORE" ]; then
-            echo "::notice::Existing signing key unavailable. Output is an unsigned candidate."
-          else
-            : "${MAT_KEY_ALIAS:?Missing signing alias}" "${MAT_STORE_PASSWORD:?Missing keystore password}"
-            expected=$(printf '%s' "$MAT_CERT_SHA256" | tr -d ':' | tr '[:upper:]' '[:lower:]')
-            [[ "$expected" =~ ^[0-9a-f]{64}$ ]]
-            signing_dir=$(mktemp -d)
-            trap 'rm -rf "$signing_dir"' EXIT
-            chmod 700 "$signing_dir"
-            printf '%s' "$MAT_KEYSTORE" | base64 --decode > "$signing_dir/existing.keystore"
-            export MAT_KEY_PASSWORD="${MAT_KEY_PASSWORD:-$MAT_STORE_PASSWORD}"
-            candidate="$signing_dir/signed.apk"
-            "$signer" sign --ks "$signing_dir/existing.keystore" --ks-key-alias "$MAT_KEY_ALIAS" \
-              --ks-pass env:MAT_STORE_PASSWORD --key-pass env:MAT_KEY_PASSWORD --out "$candidate" "$unsigned"
-            "$signer" verify --verbose --print-certs "$candidate" | tee "$signing_dir/signature.txt"
-            actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$signing_dir/signature.txt")
-            test "$actual" = "$expected"
-            "$tool" -c -P 16 -v 4 "$candidate"
-            mv "$candidate" "dist/MAT-OBD2-${version}-arm64.apk"
-            rm "$unsigned"
-          fi
+          printf '%s' "$MAT_KEYSTORE" | base64 --decode > "$signing_dir/existing.keystore"
+          export MAT_KEY_PASSWORD="${MAT_KEY_PASSWORD:-$MAT_STORE_PASSWORD}"
+          candidate="$signing_dir/signed.apk"
+          "$signer" sign --ks "$signing_dir/existing.keystore" --ks-key-alias "$MAT_KEY_ALIAS" \
+            --ks-pass env:MAT_STORE_PASSWORD --key-pass env:MAT_KEY_PASSWORD --out "$candidate" "$unsigned"
+          "$signer" verify --verbose --print-certs "$candidate" | tee "$signing_dir/signature.txt"
+          actual=$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' "$signing_dir/signature.txt")
+          test "$actual" = "$expected"
+          "$tool" -c -P 16 -v 4 "$candidate"
+          test -n "$version"
+          final="dist/MAT-OBD2-${version}-arm64.apk"
+          install -m 0644 "$candidate" "$final"
+          "$signer" verify "$final"
           cd dist
-          sha256sum *.apk > SHA256SUMS.txt
+          sha256sum "$(basename "$final")" > SHA256SUMS.txt
       - name: Verify live transport classes and Bluetooth permission
         run: |
           set -euo pipefail
@@ -196,6 +194,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: MAT-OBD2-live-arm64-${{ github.run_id }}
-          path: dist/
+          path: |
+            dist/MAT-OBD2-*-arm64.apk
+            dist/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 14
