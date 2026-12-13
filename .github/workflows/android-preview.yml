@@ -101,6 +101,48 @@ jobs:
           apks=(bin/*.apk)
           test "${#apks[@]}" -eq 1
           python tools/check_elf_pages.py "${apks[0]}"
+      - name: Verify SDL startup metadata in compiled APK
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          apks=(bin/*.apk)
+          test "${#apks[@]}" -eq 1
+          aapt="$HOME/.buildozer/android/platform/android-sdk/build-tools/36.0.0/aapt"
+          "$aapt" dump xmltree "${apks[0]}" AndroidManifest.xml > "$RUNNER_TEMP/mat-manifest.txt"
+          python - "$RUNNER_TEMP/mat-manifest.txt" <<'PY'
+          import re
+          import sys
+          from pathlib import Path
+          lines = Path(sys.argv[1]).read_text().splitlines()
+          app_indent = None
+          metadata_indent = None
+          attrs = []
+          matches = []
+          def record():
+              if any(re.search(r'android:name[^=]*="surface\.transparent"', a) for a in attrs):
+                  matches.append(any(re.search(r'android:value[^=]*=\(type 0x10\)0x0(?:\s|$)', a) for a in attrs))
+          for line in lines:
+              indent = len(line) - len(line.lstrip())
+              stripped = line.strip()
+              if metadata_indent is not None and indent <= metadata_indent:
+                  record()
+                  metadata_indent = None
+                  attrs = []
+              if app_indent is not None and indent <= app_indent:
+                  app_indent = None
+              if stripped.startswith("E: application "):
+                  app_indent = indent
+              if app_indent is not None and indent == app_indent + 2 and stripped.startswith("E: meta-data "):
+                  metadata_indent = indent
+                  attrs = []
+              elif metadata_indent is not None and stripped.startswith("A: "):
+                  attrs.append(stripped)
+          if metadata_indent is not None:
+              record()
+          if matches != [True]:
+              raise SystemExit("Missing or invalid application-level integer surface.transparent=0")
+          print("PASS: SDL surface metadata is present in the compiled manifest")
+          PY
       - name: Align and verify the APK
         env:
           MAT_KEYSTORE: ${{ secrets.MAT_OBD2_KEYSTORE_BASE64 }}
