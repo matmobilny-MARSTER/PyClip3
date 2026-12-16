@@ -179,11 +179,35 @@ public final class ElmBridge {
         }
     }
 
+    private boolean uchAddress;
+    private boolean justReadComfort;
+
     public synchronized String query(String command) throws Exception {
         if (command == null || (!ALLOWED.contains(command)
                 && !command.matches("01[0-9A-F]{2}|21[0-9A-F]{2}|22[0-9A-F]{4}")
                 && !command.matches("(ATSH81(7A|01|26|2C|04|51|29)F1|ATIIA(7A|01|26|2C|04|51|29))")))
             throw new IOException("Niedozwolone polecenie diagnostyczne");
+        justReadComfort = false;
+        if (command.startsWith("ATSH") || "ATPC".equals(command) || "ATZ".equals(command))
+            uchAddress = false;
+        String reply = exchange(command);
+        if ("ATSH8126F1".equals(command) && "OK".equalsIgnoreCase(reply.trim())) uchAddress = true;
+        justReadComfort = uchAddress && "21D0".equals(command);
+        return reply;
+    }
+
+    // Only the two qualified comfort bits. Console queries remain read-only.
+    public synchronized String setComfort(String feature, boolean enabled) throws Exception {
+        if (!justReadComfort) throw new IOException("Wymagany bieżący odczyt UCH");
+        justReadComfort = false;
+        final String prefix;
+        if ("courtesy_light".equals(feature)) prefix = "3BD00702";
+        else if ("extra_wipe".equals(feature)) prefix = "3BD00301";
+        else throw new IOException("Nieznana funkcja UCH");
+        return exchange(prefix + (enabled ? "01" : "00"));
+    }
+
+    private String exchange(String command) throws Exception {
         if (socket == null && port == null) throw new IOException("Brak połączenia z adapterem");
         boolean vehicleQuery = !command.startsWith("AT") && !command.startsWith("ST");
         if (vehicleQuery) {

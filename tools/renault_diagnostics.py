@@ -3,6 +3,21 @@ from contextlib import contextmanager
 from time import monotonic
 import re
 import sqlite3
+from tools.uch_comfort import UCH_DIGEST, eligible
+
+SRS_REFERENCE = "80b9b465982a50bee4af13d648a031ca3dab6b348e47f25f429ea03eb17ab49f"
+SRS_PL = {
+    "9012": "Obwód klamry pasa kierowcy",
+    "900B": "Boczna poduszka tułowia kierowcy",
+    "9031": "Czujnik położenia fotela kierowcy",
+    "9042": "Zasilanie sterownika",
+    "900C": "Boczna poduszka tułowia pasażera",
+    "9050": "Sieć CAN",
+    "9008": "Czołowa poduszka kierowcy • stopień 2",
+    "9007": "Czołowa poduszka kierowcy • standardowa lub stopień 1",
+}
+UCH_READS = ("21D0", "2194", "2182", "21DC", "21DD", "21A3", "21B1", "21D1", "21DA")
+
 
 from tools.clio_live_identity import MODULE_LABELS, decode_identity
 from tools.clio_uch_inventory import CATALOG as UCH_FEATURES
@@ -16,6 +31,9 @@ MODULES = {
 # K-line session requests confirmed by CLIP's X65 topology and ECU metadata.
 SESSIONS = {"7A": "10C0", "04": "10A0"}
 UCH_FIELDS = {
+    "Balayage Supp. apres lavage": "extra_wipe",
+    "Variation cadencement par vitesse": "speed_wipers",
+    "Presence Capteur Lumiere": "light_sensor",
     "CAR Client activé": "auto_lock",
     "Autorisation condamnation en roulant": "auto_lock",
     "Autorisation recondamnation automatique": "auto_relock",
@@ -126,7 +144,7 @@ def uch_feature_rows(values=(), failure=None):
 def read_description(plan):
     command, name = plan
     # Leave identification data and key/immobilizer records out of bulk reads.
-    sensitive = ("vin", "apv", "antid", "immob", "key", "serial", "sagem test")
+    sensitive = ("vin", "apv", "antid", "immob", "key", "serial", "sagem test", "antidém", "clé", "secret", "password", "eeprom")
     return command not in ("2180", "2181", "22F190") and not any(
         item in name.casefold() for item in sensitive)
 
@@ -268,28 +286,64 @@ class RenaultDiagnostics:
         if expected_profile is not None and matches != [expected_profile]:
             row["status"] += " • zmieniła się identyfikacja wariantu DDT"
             return row
-        if len(matches) != 1:
+        known = bool(row["clip"] and row["clip"]["matched"])
+        candidate = (not matches and address == "26" and known
+                     and payload[8:11] == b"\x0021" and payload[16:20].hex() == "00040007"
+                     and self.index.path.exists()
+                     and dict(self.index.profiles()).get(UCH_DIGEST) == UCH_PROFILE)
+        if candidate:
+            row["candidate"] = UCH_DIGEST
+            row["status"] += " • UCH Phase 2 • inny dostawca, odczyty orientacyjne, zapis zablokowany"
+        elif len(matches) != 1:
             row["status"] += f" • wariant DDT nieustalony ({len(matches)} dopasowań)"
+            if not self.index.path.exists():
+                row["status"] += " • zaimportuj indeks X65 w Bazie DDT/CLIP"
+            if mode == "full" and known and address == "04":
+                try:
+                    raw = self.read_parameter("21C2", address, "61C2")
+                    row["status"] += " • 21C2 " + raw.hex(" ").upper() + " (układ niepotwierdzony)"
+                except RenaultResponseError as exc:
+                    row["errors"].append(f"21C2 • {exc}")
             if mode in ("full", "faults"):
                 self.read_faults(row, None)
+                if (known and address == "2C" and self.index.path.exists()
+                        and payload[8:11] == b"037" and payload[16:20].hex() == "05000002"):
+                    for fault in row.get("faults", ()):
+                        labels = self.index.fault_labels(SRS_REFERENCE, str(int(fault["hex"], 16)))
+                        fault["suggestions"] = [SRS_PL.get(fault["hex"], name)
+                                                for domain, name in labels if domain == "DDT"]
             return row
-        profile = row["profile"] = matches[0]
-        row["label"] = dict(self.index.profiles()).get(profile, profile)
+        profile = UCH_DIGEST if candidate else matches[0]
+        if not candidate:
+            row["profile"] = profile
+            row["label"] = dict(self.index.profiles()).get(profile, profile)
         plans = dict(filter(read_description, self.index.read_plans(profile)))
-        row["plans"] = plans
+        if profile == UCH_DIGEST:
+            plans = {cmd: plans[cmd] for cmd in UCH_READS if cmd in plans}
+        if not candidate:
+            row["plans"] = plans
         if mode == "uch":
-            commands = (UCH_CONFIG,) if row["label"] == UCH_PROFILE and UCH_CONFIG in plans else ()
+            commands = (UCH_CONFIG,) if (candidate or row["label"] == UCH_PROFILE) and UCH_CONFIG in plans else ()
         elif mode == "full":
-            commands = tuple(cmd for cmd in plans if cmd != UCH_CONFIG)[:3]
+            commands = tuple(plans)
+        elif mode == "faults" and profile == UCH_DIGEST:
+            commands = tuple(cmd for cmd in ("2194", "2182") if cmd in plans)
         elif selection in plans:
             commands = (selection,)
         else:
             commands = ()
+        row["requested"] = len(commands)
+        row["decoded"] = 0
         for command in commands:
             reply = ("61" if command.startswith("21") else "62") + command[2:]
             try:
                 data = self.read_parameter(command, address, reply)
-                row["values"].extend(self.index.decode(profile, command, data.hex(), include_options=mode == "uch"))
+                values = self.index.decode(profile, command, data.hex(), include_options=mode == "uch")
+                row["values"].extend(dict(value, command=command) for value in values)
+                row["decoded"] += 1
+                if (mode == "uch" and profile == UCH_DIGEST and not candidate
+                        and eligible(payload) and len(data) == 5):
+                    row.update(config_hex=data.hex(), ecu_hex=payload.hex(), link=self.console.connection_id)
             except RenaultResponseError as exc:
                 row["errors"].append(f"{command} • {exc}")
                 if mode == "uch":
@@ -300,7 +354,10 @@ class RenaultDiagnostics:
                 if mode == "uch":
                     row["uch_error"] = "Błąd odczytu"
         if mode in ("full", "faults"):
-            self.read_faults(row, profile)
+            if profile == UCH_DIGEST and known:
+                row["status"] += " • flagi 2194/2182 (odczyt oddzielny od DTC 17FF00)"
+            else:
+                self.read_faults(row, profile)
         return row
 
     def read_faults(self, row, profile):
@@ -353,11 +410,17 @@ def summary(rows):
                 lines.append("Program " + identity["program"])
             if identity["matched"]:
                 lines.append("Identyfikacja CLIP " + identity["profile_id"])
-        if row.get("identity") and not row.get("profile"):
+        if row.get("identity"):
             lines.append("DDT • " + " • ".join(f"{k}={v}" for k, v in row["identity"].items()))
         if row.get("label"):
             lines.append("Wariant DDT " + row["label"])
+        if row.get("requested"):
+            lines.append(f"Odczytane grupy {row['decoded']}/{row['requested']} • pola {len(row['values'])}")
+        group = None
         for value in row["values"]:
+            if value.get("command") != group:
+                group = value.get("command")
+                lines.append(f"[{group}]" + (" • interpretacja orientacyjna" if row.get("candidate") else ""))
             state = "Stan nieopisany" if value["value"] is None else str(value["value"])
             lines.append(value["name"] + " • " + state + (" " + value["unit"] if value["unit"] else ""))
             if value.get("options"):
@@ -377,6 +440,8 @@ def summary(rows):
             if not count:
                 continue
             label = " / ".join(name for _, name in fault["labels"])
+            if fault.get("suggestions"):
+                label = "AB82E • inna wersja, orientacyjnie: " + " / ".join(fault["suggestions"])
             if count > 1:
                 label = f"×{count} {label}"
             lines.append(f"DTC {fault['hex']} • status {fault['status']} {label}".rstrip())

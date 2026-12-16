@@ -16,6 +16,9 @@ CATALOG = {
     "indicator_sound": ("Sygnał dźwiękowy kierunkowskazów", "candidate"),
     "remote_windows": ("Domykanie szyb pilotem", "unconfirmed"),
     "comfort_indicators": ("Komfortowe kierunkowskazy", "unconfirmed"),
+    "extra_wipe": ("Dodatkowe przetarcie po spryskaniu szyby", "documented_variant"),
+    "speed_wipers": ("Interwał wycieraczek zależny od prędkości", "documented_variant"),
+    "light_sensor": ("Czujnik światła", "documented_variant"),
     "coming_home": ("Coming Home", "unconfirmed"),
 }
 SCAN_STATES = ("complete", "partial", "no_response", "unsupported")

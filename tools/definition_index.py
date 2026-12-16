@@ -453,6 +453,8 @@ class DefinitionIndex:
                 result = extract_value(payload, description, byte, offset, endian, len(prefix))
             except (ValueError, UnicodeError):
                 continue
+            if "options" in description:
+                result["enumerated"] = True
             if include_options and "options" in description:
                 result["options"] = description["options"]
             decoded.append({"name": name, **result})

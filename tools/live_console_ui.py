@@ -25,6 +25,8 @@ from kivy.uix.spinner import Spinner
 from kivy.uix.textinput import TextInput
 
 from tools.clio_storage import write_atomic
+from tools.uch_comfort import COMFORT, state as comfort_state, apply_comfort
+from uuid import uuid4
 from tools.clio_live_identity import audit_log, imported_identity_text, recorded_identity_text, recorded_modules_text
 from tools.diagnostic_sessions import LiveMeasurements, diagnostic_report, export_report, save_report
 from tools.elm_console import COMMANDS, LiveConsole, PARAMETERS, normalize
@@ -542,12 +544,50 @@ class ConsoleView:
                                               lambda _, module=row: self.open_module_reads(module)),))
         self.module_cards.add_widget(card("Zapis historyczny PyRen", recorded_modules_text()))
 
+    def confirm_comfort(self, row, key, enable):
+        if self.busy or self.console.transport is None:
+            return
+        title = COMFORT[key][0]
+        action = "Włącz" if enable else "Wyłącz"
+        panel = BoxLayout(orientation="vertical", padding=dp(12), spacing=dp(8))
+        message = Label(text=f"{title}\n{action} w samochodzie?\n\nTylko na postoju. Zostanie zapisana kopia "
+                             "ustawień. Nie odłączaj adaptera podczas zmiany.", halign="center")
+        message.bind(width=lambda w, v: setattr(w, "text_size", (v, None)))
+        panel.add_widget(message)
+        dialog = Popup(title="Zmiana konfiguracji UCH", content=panel, size_hint=(.94, .64),
+                       auto_dismiss=False)
+
+        def save_backup(data):
+            write_atomic(self.directory / "uch-backups" / (uuid4().hex + ".json"),
+                         json.dumps(data, ensure_ascii=False))
+
+        def confirm(*_):
+            dialog.dismiss()
+            self.show_equipment_cards()
+            self.last_report = None
+            self.work(lambda: apply_comfort(self.renault, row, key, enable, save_backup),
+                      lambda _: self.run_current())
+        self.row(panel, (("Anuluj", dialog.dismiss), (action, confirm)))
+        dialog.open()
+
     def show_equipment_cards(self, current=None):
         self.module_cards.clear_widgets()
         current = current or {}
         self.module_cards.add_widget(card("Bieżący odczyt UCH", current.get("status", "Oczekuje na połączenie")))
+        for error in current.get("errors", ()):
+            self.module_cards.add_widget(card("Błąd odczytu", error))
+        if current.get("config_hex"):
+            for key, (title, _, _) in COMFORT.items():
+                enabled = comfort_state(bytes.fromhex(current["config_hex"]), key)
+                self.module_cards.add_widget(card(title, "Włączone" if enabled else "Wyłączone"))
+                self.row(self.module_cards, (("Wyłącz" if enabled else "Włącz",
+                         lambda _, k=key, v=not enabled: self.confirm_comfort(current, k, v)),))
+        elif current:
+            self.module_cards.add_widget(card("Zmiana ustawień zablokowana",
+                "Potrzebna pełna zgodność UCH i poprawny odczyt 21D0. "
+                "Dostępne dla zgodnej wersji • czasowe oświetlenie i dodatkowe przetarcie po spryskaniu."))
         for feature in uch_feature_rows(current.get("values", ()), current.get("uch_error")):
-            self.module_cards.add_widget(card(feature["name"], feature["state"]))
+            self.module_cards.add_widget(card(feature["name"], ("Orientacyjnie • " if current.get("candidate") else "") + feature["state"]))
         for value in current.get("values", ()):
             options = value.get("options")
             choices = "\n".join(f"{key} • {label}" for key, label in options.items()) if options else ""
@@ -805,6 +845,11 @@ class ConsoleView:
         seen = set()
         for field in row["values"]:
             name, value = field["name"], field["value"]
+            if isinstance(value, str) and "raw" in field and not field.get("enumerated"):
+                try:
+                    value = float(value)
+                except ValueError:
+                    continue
             if name in seen:
                 values.pop(name, None)
             elif type(value) in (int, float) and isfinite(value):

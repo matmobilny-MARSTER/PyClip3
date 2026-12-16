@@ -56,7 +56,7 @@ class MatObdApp(App):
         for mode in ("connect", "full", "faults", "live", "modules", "identity"):
             self.home_button(grid, ConsoleView.TITLES[mode],
                              lambda _, action=mode: self.live.open(action), mode in ("connect", "full"))
-        self.home_button(grid, "Odczyt konfiguracji wyposażenia", lambda _: self.live.open("uch"))
+        self.home_button(grid, "Wyposażenie i funkcje UCH", lambda _: self.live.open("uch"))
         self.home_button(grid, "Historia diagnostyki", self.show_history)
         for mode in ("console", "definitions"):
             self.home_button(grid, ConsoleView.TITLES[mode],
