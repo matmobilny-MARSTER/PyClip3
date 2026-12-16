@@ -160,6 +160,8 @@ def legacy_identity(command, lines, protocol):
         return "Niepełna lub niejednoznaczna identyfikacja"
     data = b"".join(f[3:] for f in frames)
     if command == "0902":
+        if not data.strip(b"\x00 \xff") or data[3:] == b"0" * 17:
+            return "VIN niedostępny • pusta odpowiedź ECU"
         if data[:3] != b"\x00" * 3 or not re.fullmatch(rb"[A-HJ-NPR-Z0-9]{17}", data[3:]):
             return "Nieprawidłowy format VIN"
         return "VIN: " + data[3:].decode("ascii")
@@ -521,6 +523,10 @@ class LiveConsole:
             for command in self.available_parameters(probe):
                 row = self._execute(command)
                 result.append(row[1] + ": " + row[3])
+                if command in ("0106", "0107"):
+                    raw = mode01_payload(command, row[2])
+                    if raw is not None and len(raw) == 1:
+                        result[-1] += f" [PID {command} • A=0x{raw[0]:02X}]"
             return "\n".join(result)
 
     def scan_identity(self, probe=None):

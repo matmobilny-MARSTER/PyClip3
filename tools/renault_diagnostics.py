@@ -152,14 +152,17 @@ class RenaultDiagnostics:
                 if exc.nrc != 0x21 or not read or attempt:
                     raise
 
-    def configure(self, command, expected=("OK",)):
+    def configure(self, command, expected=("OK",), address=None):
         response = self.console._query(command)
+        if address is not None:
+            self.frames.append({"address": address, "request": command, "response": response})
         lines = [line.upper() for line in response_lines(command, response)]
         if command in ("ATFI", "ATSI") and not lines:
             lines = [line.strip().upper() for line in response.replace("\r", "\n").split("\n")
                      if line.strip().upper() == "BUS INIT: OK"]
         if len(lines) != 1 or lines[0] not in expected:
-            raise RenaultResponseError("Adapter odrzucił " + command)
+            detail = " ".join(lines)[:100] or "brak odpowiedzi"
+            raise RenaultResponseError(f"Adapter odrzucił {command} ({detail})")
 
     @contextmanager
     def transport_session(self):
@@ -189,7 +192,20 @@ class RenaultDiagnostics:
             self.configure(cmd)
         if not fast:
             self.configure("ATIIA" + address)
-        self.configure("ATFI" if fast else "ATSI", ("OK", "BUS INIT: OK"))
+        try:
+            self.configure("ATFI" if fast else "ATSI", ("OK", "BUS INIT: OK"), address)
+        except RenaultResponseError as init_error:
+            if not fast or address != "7A":
+                raise
+            # Let the first addressed read trigger automatic fast initialization.
+            # Do not assume that ATFI failed because the ECU was absent.
+            try:
+                payload = self.request("2180", address, "6180")
+                if len(payload) != 26:
+                    raise RenaultResponseError("Niepełna identyfikacja silnika")
+                return payload
+            except RenaultResponseError as read_error:
+                raise RenaultResponseError(f"{init_error} • automatyczny start 2180: {read_error}") from read_error
         try:
             self.request("81", address, "C1")
         except RenaultResponseError:
@@ -289,15 +305,21 @@ class RenaultDiagnostics:
 
     def read_faults(self, row, profile):
         if not row["clip"] or not row["clip"]["matched"]:
+            row["errors"].append("DTC nieodczytane • niepotwierdzony wariant CLIP")
             return
         try:
             reply = self.request("17FF00", row["address"], "57")
             row["faults"] = self.decode_faults(profile, reply)
+        except RenaultResponseError as exc:
+            if exc.nrc == 0x11:
+                row["errors"].append("DTC nieodczytane • sterownik nie obsługuje 17FF00 (NRC 11)")
+            else:
+                row["errors"].append("DTC nieodczytane • 17FF00 • " + str(exc))
         except ValueError as exc:
             row["errors"].append("17FF00 • " + str(exc))
 
     def decode_faults(self, profile, payload):
-        if len(payload) < 2 or len(payload) != 2 + payload[1] * 3:
+        if len(payload) < 2 or payload[0] != 0x57 or len(payload) != 2 + payload[1] * 3:
             raise RenaultResponseError("Niepełna ramka usterek Renault")
         rows = []
         for offset in range(2, len(payload), 3):
@@ -331,6 +353,8 @@ def summary(rows):
                 lines.append("Program " + identity["program"])
             if identity["matched"]:
                 lines.append("Identyfikacja CLIP " + identity["profile_id"])
+        if row.get("identity") and not row.get("profile"):
+            lines.append("DDT • " + " • ".join(f"{k}={v}" for k, v in row["identity"].items()))
         if row.get("label"):
             lines.append("Wariant DDT " + row["label"])
         for value in row["values"]:
@@ -339,8 +363,22 @@ def summary(rows):
             if value.get("options"):
                 lines.append("  Wartości: " + ", ".join(f"{key} = {label}"
                                                        for key, label in value["options"].items()))
-        for fault in row.get("faults", ()):
+        faults = row.get("faults", ())
+        if faults:
+            unique = len({fault["hex"] for fault in faults})
+            lines.append(f"Rekordy DTC: {len(faults)} • różne kody: {unique}")
+            lines.append("Status HEX • aktywność usterek nieustalona")
+        counts = {}
+        for fault in faults:
+            key = fault["hex"], fault["status"]
+            counts[key] = counts.get(key, 0) + 1
+        for fault in faults:
+            count = counts.pop((fault["hex"], fault["status"]), 0)
+            if not count:
+                continue
             label = " / ".join(name for _, name in fault["labels"])
+            if count > 1:
+                label = f"×{count} {label}"
             lines.append(f"DTC {fault['hex']} • status {fault['status']} {label}".rstrip())
         if row.get("faults") == []:
             lines.append("Brak usterek w odpowiedzi 57")
