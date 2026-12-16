@@ -3,6 +3,7 @@ from contextlib import contextmanager
 from time import monotonic
 import re
 import sqlite3
+from tools.x65_catalogue import bilingual
 from tools.uch_comfort import UCH_DIGEST, eligible
 
 SRS_REFERENCE = "80b9b465982a50bee4af13d648a031ca3dab6b348e47f25f429ea03eb17ab49f"
@@ -422,7 +423,7 @@ def summary(rows):
                 group = value.get("command")
                 lines.append(f"[{group}]" + (" • interpretacja orientacyjna" if row.get("candidate") else ""))
             state = "Stan nieopisany" if value["value"] is None else str(value["value"])
-            lines.append(value["name"] + " • " + state + (" " + value["unit"] if value["unit"] else ""))
+            lines.append(bilingual(value["name"]) + " • " + state + (" " + value["unit"] if value["unit"] else ""))
             if value.get("options"):
                 lines.append("  Wartości: " + ", ".join(f"{key} = {label}"
                                                        for key, label in value["options"].items()))

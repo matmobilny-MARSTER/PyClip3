@@ -1,8 +1,8 @@
 """Kivy live console. Android transports are loaded only on Android."""
-from threading import Thread
+from threading import Thread, Lock
+from tools.x65_catalogue import ALL, SYSTEMS, PAGE, Catalogue, bilingual, fold, import_index, breakdown
 from time import monotonic
 from pathlib import Path
-from io import BytesIO
 import sqlite3
 import json
 import base64
@@ -47,6 +47,7 @@ class ConsoleView:
         self.directory = Path(directory)
         self.console = LiveConsole(self.directory / "live-communication.txt")
         self.bridge = None
+        self.catalogue_lock = Lock()
         self.library = None
         self.index = DefinitionIndex(self.directory / "definitions" / "x65.sqlite")
         self.renault = RenaultDiagnostics(self.console, self.index)
@@ -134,7 +135,7 @@ class ConsoleView:
         viewport.bind(height=fit_panel)
         status = "Adapter połączony" if connected else "Wybierz adapter ELM327"
         if mode == "definitions":
-            status = "Lokalny katalog Renault X65"
+            status = "Katalog X65 • definicje offline, bez odczytu auta"
         self.status = Label(text=status, size_hint_y=None, height=dp(50))
         self.status.bind(size=lambda w, s: setattr(w, "text_size", (s[0], s[1])))
         panel.add_widget(self.status)
@@ -591,13 +592,13 @@ class ConsoleView:
         for value in current.get("values", ()):
             options = value.get("options")
             choices = "\n".join(f"{key} • {label}" for key, label in options.items()) if options else ""
-            self.module_cards.add_widget(card(value["name"],
+            self.module_cards.add_widget(card(bilingual(value["name"]),
                 f"{value['value'] if value['value'] is not None else 'Wartość nieopisana'} {value['unit'] or ''}"
                 + ("\nDostępne wartości:\n" + choices if choices else "")))
 
     def open_module_reads(self, row):
         panel = BoxLayout(orientation="vertical", padding=dp(10), spacing=dp(8))
-        choices = {command + " • " + name: command for command, name in row["plans"].items()}
+        choices = {command + " • " + bilingual(name): command for command, name in row["plans"].items()}
         select = Spinner(text=next(iter(choices)), values=tuple(choices),
                          size_hint_y=None, height=dp(48))
         panel.add_widget(select)
@@ -629,65 +630,121 @@ class ConsoleView:
         popup.open()
 
     def open_catalogue(self, panel):
-        self.row(panel, (("Importuj indeks X65", self.pick_index),
-                         ("Importuj DDT ZIP", self.pick_ddt_zip),
+        self.row(panel, (("Indeks X65 • ZIP/GZ", self.pick_index),
+                         ("Stan baz", self.show_catalogue_status)))
+        self.row(panel, (("DDT ZIP", self.pick_ddt_zip), ("XML / JSON", self.pick_definition),
                          ("Log PyRen", self.pick_pyren_log)))
-        self.row(panel, (("Importuj XML / JSON", self.pick_definition),))
-        self.catalogue_search = TextInput(hint_text="Nazwa parametru, żądania lub kod DTC",
-                                           multiline=False, size_hint_y=None, height=dp(44))
+        self.catalogue_search = TextInput(hint_text="Szukaj po polsku, DDT lub HEX", multiline=False,
+                                          size_hint_y=None, height=dp(44))
         self.catalogue_type = Spinner(text="Parametry", values=("Parametry", "DTC", "Żądania", "Warianty"),
                                       size_hint_y=None, height=dp(42))
-        for widget in (self.catalogue_type, self.catalogue_search):
+        self.catalogue_system = Spinner(text=ALL, values=(ALL, *SYSTEMS.values()),
+                                        size_hint_y=None, height=dp(44))
+        self.cached_table = None
+        self.cached_data = None
+        self.catalogue_trigger = Clock.create_trigger(self.query_catalogue, .22)
+        for widget in (self.catalogue_system, self.catalogue_type, self.catalogue_search):
             widget.bind(text=self.refresh_catalogue)
             panel.add_widget(widget)
-        self.row(panel, (("Dekoduj zapisaną ramkę", self.open_decoder),
-                         ("Stan baz", self.show_catalogue_status)))
+        self.row(panel, (("Dekoduj zapisaną ramkę", self.open_decoder),))
+        self.page_label = Label(size_hint_y=None, height=dp(32))
+        panel.add_widget(self.page_label)
+        self.nav = self.row(panel, (("Wstecz", lambda _: self.show_page(-1)),
+                                    ("Idź do…", self.jump_page),
+                                    ("Dalej", lambda _: self.show_page(1))))
         self.catalogue_cards = card_list()
         panel.add_widget(self.catalogue_cards)
         self.refresh_catalogue()
 
     def refresh_catalogue(self, *_):
+        self.catalogue_ticket = object()
+        self.page_label.text = "Wyszukiwanie…"
         self.catalogue_cards.clear_widgets()
-        query = self.catalogue_search.text
-        category = {"Parametry": "parameters", "DTC": "faults", "Żądania": "requests"}
-        table = category.get(self.catalogue_type.text)
-        if table is None:
-            if self.index.path.exists():
-                for digest, label in self.index.profiles():
-                    if query.strip().casefold() in label.casefold():
-                        self.catalogue_cards.add_widget(card(label, digest[:12] + " • katalog lokalny"))
+        for button in self.nav:
+            button.disabled = True
+        self.catalogue_trigger()
+
+    def query_catalogue(self, *_):
+        if not self.visible or self.mode != "definitions":
             return
-        rows = []
-        if self.index.path.exists():
+        ticket = self.catalogue_ticket
+        query = self.catalogue_search.text
+        address = next((k for k, v in SYSTEMS.items() if v == self.catalogue_system.text), None)
+        table = {"Parametry": "parameters", "DTC": "faults", "Żądania": "requests",
+                 "Warianty": "profiles"}[self.catalogue_type.text]
+
+        def deliver(rows, error):
+            if ticket is not self.catalogue_ticket or not self.visible or self.mode != "definitions":
+                return
+            self.catalogue_rows = rows
+            self.page_number = 0
+            self.show_page(0)
+            if error:
+                self.page_label.text = "Błąd indeksu X65"
+                self.set_status(error)
+
+        def search():
+            rows = []
+            error = None
             try:
-                rows = self.index.search(table, query, limit=35)
-            except sqlite3.Error:
-                self.set_status("Nie można odczytać indeksu X65")
-        for record in rows:
-            if table == "faults":
-                code, label, domain, profile = record
-                title, detail = f"{domain} {code} • {label}", profile
+                with self.catalogue_lock:
+                    if ticket is not self.catalogue_ticket:
+                        return
+                    if self.index.path.exists():
+                        info = self.index.path.stat()
+                        key = (table, info.st_ino, info.st_mtime_ns)
+                        data = self.cached_data if self.cached_table == key else None
+                        if data is None:
+                            data = Catalogue(self.index, table)
+                            if self.mode != "definitions" or not self.visible:
+                                return
+                            self.cached_data = data
+                            self.cached_table = key
+                        rows = data.search(address, query)
+                if table == "faults" and self.library.clip and address in (None, "01"):
+                    for code, label in self.library.clip["labels"].items():
+                        if fold(query) in fold(code + " " + label):
+                            rows.append((f"CLIP {code} • {label}", "ABS 239 • pakiet lokalny"))
+                if table == "parameters" and address is None:
+                    for name, digest, meta in self.library.search_parameters(query, limit=100):
+                        rows.append((bilingual(name), f"XML • {digest[:8]} " + meta.get("Unit", "")))
+            except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError) as exc:
+                error = str(exc)
+            Clock.schedule_once(lambda dt: deliver(rows, error), 0)
+        Thread(target=search, daemon=True).start()
+
+    def jump_page(self, *_):
+        total = (len(self.catalogue_rows) + PAGE - 1) // PAGE
+        panel = BoxLayout(orientation="vertical", spacing=dp(8))
+        field = TextInput(multiline=False, input_filter="int", hint_text=f"Numer strony 1–{total}")
+        panel.add_widget(field)
+        popup = Popup(title="Przejdź do strony", content=panel, size_hint=(.9, None), height=dp(200))
+
+        def jump(*_):
+            if 0 < len(field.text) <= 6 and field.text.isdecimal() and 1 <= int(field.text) <= total:
+                self.show_page(int(field.text) - 1 - self.page_number)
+                popup.dismiss()
             else:
-                title, profile, metadata = record
-                attributes = (json.loads(metadata) or {}) if table == "parameters" else {}
-                unit = attributes.get("scale", {}).get("Unit", "")
-                detail = profile if not unit else f"{profile} • {unit}"
-                if table == "requests" and metadata:
-                    detail += f" • {metadata}"
-            self.catalogue_cards.add_widget(card(title, detail + " • katalog offline"))
-        if table == "faults" and self.library.clip:
-            for code, label in self.library.clip["labels"].items():
-                if query.casefold().strip() in (code + " " + label).casefold():
-                    self.catalogue_cards.add_widget(card(f"CLIP {code} • {label}",
-                                                          "ABS 239 • katalog offline"))
-        if table == "parameters":
-            for name, digest, metadata in self.library.search_parameters(query, limit=15):
-                unit = metadata.get("Unit", "")
-                detail = f"DDT XML • {digest[:8]}" + (f" • {unit}" if unit else "")
-                self.catalogue_cards.add_widget(card(name, detail))
-        if not self.catalogue_cards.children:
-            message = "Brak wyników" if self.index.path.exists() else "Zaimportuj indeks X65"
-            self.catalogue_cards.add_widget(card(message, "Wyniki katalogowe mają przypisany wariant definicji."))
+                field.text = ""
+        field.bind(on_text_validate=jump)
+        self.row(panel, (("Anuluj", popup.dismiss), ("Przejdź", jump)))
+        popup.open()
+
+    def show_page(self, delta):
+        rows = self.catalogue_rows
+        end = max(0, (len(rows) - 1) // PAGE)
+        self.page_number = max(0, min(end, self.page_number + delta))
+        start = self.page_number * PAGE
+        self.nav[0].disabled = self.page_number == 0
+        self.nav[1].disabled = not end
+        self.nav[2].disabled = self.page_number == end
+        self.catalogue_cards.clear_widgets()
+        self.page_label.text = f"Wyniki {len(rows)}   •   Strona {self.page_number + 1}/{end + 1}"
+        for title, detail in rows[start:start + PAGE]:
+            self.catalogue_cards.add_widget(card(title, detail))
+        if not rows:
+            self.catalogue_cards.add_widget(card("Brak wyników", "Zmień układ lub wpisz inną nazwę."
+                if self.index.path.exists() else "Wybierz Indeks X65 • ZIP/GZ."))
 
     def show_catalogue_status(self, *_):
         description = self.library.describe(self.offline_report, self.offline_synthetic)
@@ -697,16 +754,23 @@ class ConsoleView:
             try:
                 counts = self.index.counts()
                 layouts, variants, plans = self.index.coverage()
-                contents.add_widget(card("Załadowany indeks DDT/CLIP",
+                contents.add_widget(card("Indeks w telefonie • dane offline",
                     f"{counts['profiles']} wariantów • {counts['parameters']} parametrów • "
-                    f"{counts['faults']} rekordów usterek\n"
+                    f"{counts['faults']} rekordów usterek • {counts['requests']} zapytań\n"
                     f"{layouts} parametrów z układem bitów • {variants} wariantów z układami • "
                     f"{plans} zdefiniowanych planów dekodowania"))
+                for addr, (profiles, fields, faults) in breakdown(self.index).items():
+                    contents.add_widget(card(SYSTEMS.get(addr, addr) + " • " + addr,
+                        f"Warianty {profiles}   •   Pola {fields}   •   DTC {faults}"))
             except sqlite3.Error:
                 contents.add_widget(card("Indeks X65", "Indeks niedostępny"))
         else:
             contents.add_widget(card("Indeks X65", self.index_error or "Wybierz import indeksu albo ZIP DDT"))
-        contents.add_widget(card("Oddzielne pliki XML i katalog historyczny", description))
+        def history(*_):
+            pane = ScrollView(do_scroll_x=False)
+            pane.add_widget(card("Dane z audytu i osobnych importów", description))
+            Popup(title="Historia baz • offline", content=pane, size_hint=(.96, .93)).open()
+        self.row(contents, (("Pokaż audyt historyczny i osobne importy", history),))
         if self.index.path.exists() and self.offline_report and not self.offline_synthetic:
             try:
                 labels = dict(self.index.profiles())
@@ -734,7 +798,7 @@ class ConsoleView:
 
             def install():
                 contents = base64.b64decode(str(self.bridge.readDocument(uri)), validate=True)
-                return self.index.install(BytesIO(contents))
+                return import_index(self.index, contents)
 
             def done(counts):
                 self.set_status(f"Indeks lokalny • {counts['profiles']} warianty")
@@ -797,7 +861,7 @@ class ConsoleView:
                 for row in rows:
                     value = "Stan nieopisany" if row["value"] is None else str(row["value"])
                     detail = value + (" " + row["unit"] if row["unit"] else "")
-                    results.add_widget(card(row["name"], detail + " • zapis offline, wariant niepotwierdzony"))
+                    results.add_widget(card(bilingual(row["name"]), detail + " • zapis offline, wariant niepotwierdzony"))
             scroll.scroll_y = 1
 
         self.row(panel, (("Dekoduj", decode), ("Zamknij", popup.dismiss)))
@@ -812,7 +876,7 @@ class ConsoleView:
             if target:
                 values = self.renault_live_values(target)
                 command = target[2]
-                return {name: (command, name, unit) for name, (_, unit) in values.items()}
+                return {name: (command, bilingual(name), unit) for name, (_, unit) in values.items()}
             commands = ("ATRV", *(cmd for cmd in self.console.available_parameters() if cmd in PARAMETERS))
             return {cmd: COMMANDS[cmd] for cmd in commands}
 
@@ -1226,6 +1290,11 @@ class ConsoleView:
         if self.busy or self.file_callback is not None:
             self.set_status("Poczekaj na zakończenie operacji")
             return
+        if self.mode == "definitions":
+            self.catalogue_ticket = object()
+            self.cached_data = None
+            self.cached_table = None
+            self.catalogue_rows = []
         self.pause_live()
         self.pending_action = None
         self.reconnecting = False
